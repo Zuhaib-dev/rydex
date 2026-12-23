@@ -67,3 +67,18 @@ it("keeps fresh GPS through temporary errors but expires it and respects permiss
     expect(hook.result.current.error?.code).toBe(1);
   } finally { hook.unmount(); }
 });
+
+it("skips hidden fallback polls and refreshes once on resume", () => {
+  const {geo, hook, accept} = setup();
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  try {
+    act(() => {accept(fix()); vi.advanceTimersByTime(16000);});
+    expect(geo.getCurrentPosition).not.toHaveBeenCalled();
+    hidden.mockReturnValue(false);
+    for (let i=0; i<2; i++) {
+      document.dispatchEvent(new Event("visibilitychange"));
+      act(() => vi.advanceTimersByTime(1));
+    }
+    expect(geo.getCurrentPosition).toHaveBeenCalledTimes(1);
+  } finally {hidden.mockRestore(); hook.unmount();}
+});

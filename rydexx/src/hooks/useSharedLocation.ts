@@ -28,17 +28,22 @@ function start() {
   }
 
   let disposed = false;
+  let polling = false;
   let poll: ReturnType<typeof setTimeout>;
   let expiry: ReturnType<typeof setTimeout>;
   const schedule = (delay: number) => {
     clearTimeout(poll);
     poll = setTimeout(() => {
+      if (disposed || polling || document.hidden) return;
+      polling = true;
       const last = position;
       geo.getCurrentPosition(next => {
         if (disposed) return;
+        polling = false;
         accept(next);
         if (last && position === last) schedule(2000);
       }, error => {
+        polling = false;
         if (position === last || error.code === 1) fail(error);
       }, {enableHighAccuracy:true, maximumAge:0, timeout:8000});
     }, delay);
@@ -80,7 +85,14 @@ function start() {
     notify();
   }
   function onVisible() {
-    if (!document.hidden && issue?.code !== 1) schedule(0);
+    if (document.hidden || issue?.code === 1) return;
+    // Timers can be frozen while the browser is suspended.
+    if (position && !usableFix(gpsPoint(position), null, Date.now())) {
+      clearTimeout(expiry);
+      position = null;
+      notify();
+    }
+    if (!position || Date.now() - position.timestamp >= 5000) schedule(0);
   }
   const watch = geo.watchPosition(accept, fail, {enableHighAccuracy:true, maximumAge:2000, timeout:15000});
   document.addEventListener("visibilitychange", onVisible);

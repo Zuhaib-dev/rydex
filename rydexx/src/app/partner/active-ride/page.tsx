@@ -27,6 +27,7 @@ import { IUser } from "@/models/user.model";
 import { IVehicle } from "@/models/vehicle.model";
 import RideChat from "@/components/RideChat";
 import { useActiveRideTracking } from "@/components/partner/PartnerLiveTracker";
+import { useRideWakeLock } from "@/hooks/useRideWakeLock";
 import { useSharedLocation } from "@/hooks/useSharedLocation";
 
 const LiveRideMap = dynamic(() => import("@/components/LiveTrackingMap"), {
@@ -263,44 +264,10 @@ export default function DriverRidePage() {
     return () => clearInterval(timer);
   }, [booking?._id, booking?.status, fetchActiveBooking]);
 
-  /* ── WAKE LOCK to keep screen awake ── */
-  useEffect(() => {
-    if (typeof window === "undefined" || !("wakeLock" in navigator)) return;
-    let wakeLock: WakeLockSentinel | null = null;
-
-    const requestWakeLock = async () => {
-      try {
-        wakeLock = await navigator.wakeLock.request("screen");
-        console.log("Wake Lock active.");
-      } catch (err) {
-        console.warn(`Wake Lock failed: ${String(err)}`);
-      }
-    };
-
-    requestWakeLock();
-
-    const handleVisibilityChange = () => {
-      if (wakeLock !== null && document.visibilityState === "visible") {
-        requestWakeLock();
-      }
-    };
-
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-
-    return () => {
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-      if (wakeLock) {
-        wakeLock.release().then(() => {
-          wakeLock = null;
-          console.log("Wake Lock released.");
-        });
-      }
-    };
-  }, []);
-
   /* ── GPS — only for active rides, uses shared location to avoid throttling ── */
   const tracking = Boolean(booking?._id && ["confirmed", "arriving", "arrived", "started"].includes(booking.status));
   useActiveRideTracking(tracking);
+  useRideWakeLock(tracking);
   const { position: rawPosition, speedKmh, headingDegrees, error:gpsError } = useSharedLocation(tracking);
   const [now, setNow] = useState(Date.now);
   const lastDeviation = useRef(0);

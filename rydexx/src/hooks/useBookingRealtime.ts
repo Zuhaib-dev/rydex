@@ -127,7 +127,11 @@ export function useBookingRealtime<T extends object>({
       joinRoom(() => onReconnectRef.current?.());
     };
 
+    let lastSync = -Infinity;
     const handleFocus = () => {
+      const now = Date.now();
+      if (document.hidden || now - lastSync < 500) return;
+      lastSync = now;
       onReconnectRef.current?.();
     };
 
@@ -140,6 +144,8 @@ export function useBookingRealtime<T extends object>({
     socket.on("booking-sync", onSync);
 
     window.addEventListener("focus", handleFocus);
+    window.addEventListener("online", handleFocus);
+    document.addEventListener("visibilitychange", handleFocus);
 
     return () => {
       socket.emit("leave-booking", bookingId);
@@ -147,6 +153,8 @@ export function useBookingRealtime<T extends object>({
       socket.off("booking-updated", onUpdated);
       socket.off("booking-sync", onSync);
       window.removeEventListener("focus", handleFocus);
+      window.removeEventListener("online", handleFocus);
+      document.removeEventListener("visibilitychange", handleFocus);
     };
   }, [bookingId, enabled, role, setBooking, userId]);
 }
