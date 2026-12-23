@@ -32,6 +32,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: `Cannot force dispatch booking with status: ${booking.status}` }, { status: 400 });
     }
 
+    if (String(booking.user) === partnerId) return NextResponse.json({ error: "Driver must differ from rider" }, { status: 409 });
     const partner = await User.findOne({ _id: partnerId, role: "partner", partnerStatus: "approved", isOnline: true, isPartnerBlocked: { $ne: true } });
     if (!partner) {
       return NextResponse.json({ error: "Partner not found" }, { status: 404 });

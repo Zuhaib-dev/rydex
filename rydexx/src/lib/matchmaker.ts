@@ -69,7 +69,7 @@ export async function cascadeBooking(bookingId: string, currentDriverId: string)
         let radiusMeters =
           booking.matchRadiusMeters ?? getRadiusTier(tierIndex);
 
-        const excludeIds = booking.attemptedDrivers.map((id: unknown) => String(id));
+        const excludeIds = [String(booking.user), ...booking.attemptedDrivers.map((id: unknown) => String(id))];
 
         // Find next eligible partner
         let match = await tracer.startActiveSpan(
