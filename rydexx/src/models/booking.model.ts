@@ -75,6 +75,7 @@ export interface IBooking extends Document {
 partnerAmount: number
     pickupOtp: string
 
+  rideOtpAttempts?: number;
   pickupOtpExpires: Date
   dropOtp: string
 
@@ -169,6 +170,7 @@ partnerAmount: {
     startedAt: Date,
     completedAt: Date,
 
+    rideOtpAttempts: Number,
     pickupOtp: {
   type: String,
 },
