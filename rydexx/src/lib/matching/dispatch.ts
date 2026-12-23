@@ -56,7 +56,7 @@ export async function dispatchBookingToPartner(
     matchRadiusMeters: radiusMeters,
     matchRadiusKm: dispatch.radiusKm,
     dispatchEtaMinutes: match.etaMinutes,
-    searchingMessage: `Notified nearest ${match.vehicleType} rider (${dispatch.distanceLabel} away)`,
+    searchingMessage: "A driver near your pickup has been notified",
   });
 
   if (options?.previousDriverId) {

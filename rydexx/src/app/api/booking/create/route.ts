@@ -35,8 +35,10 @@ export async function POST(req: Request) {
 
   const { quoteId, mobileNumber: rawMobile } = validation.data;
   const user = session.user.id;
-  const reply = (ride: { _id: unknown; status: string; scheduledAt?: Date }) =>
-    NextResponse.json({ success: true, booking: { _id: ride._id, status: ride.status, scheduledAt: ride.scheduledAt } });
+  const reply = (ride: { _id: unknown; status: string; scheduledAt?: Date; driverAssignedAt?: Date | null; matchRadiusMeters?: number }, dispatchEtaMinutes?: number) =>
+    NextResponse.json({ success: true, booking: { _id: ride._id, status: ride.status, scheduledAt: ride.scheduledAt,
+      ...(ride.status === "requested" ? {driverAssignedAt: ride.driverAssignedAt, matchRadiusMeters: ride.matchRadiusMeters, dispatchEtaMinutes} : {}),
+    } });
   const conflict = (message: string) => NextResponse.json({ message }, { status: 409 });
   await Booking.init();
   const [account, prior] = await Promise.all([
@@ -111,5 +113,5 @@ export async function POST(req: Request) {
   }
   if (rawMobile) await User.updateOne({ _id: user }, { mobileNumber });
   await notifyAdminDashboard({ scope: "all", reason: "booking-created" });
-  return reply(booking);
+  return reply(booking, match?.etaMinutes);
 }

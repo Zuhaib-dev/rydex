@@ -8,10 +8,10 @@ import {
   ArrowLeft, ArrowRight, RotateCcw, AlertCircle, Wallet,
   Users, Calendar, FileText,
 } from "lucide-react";
-import { Suspense, useState, useEffect } from "react";
+import { Suspense, useState, useEffect, useRef, useCallback } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useBookingRealtime } from "@/hooks/useBookingRealtime";
-import MatchingStatusBanner from "@/components/matching/MatchingStatusBanner";
+import MatchingStatusBanner, { mergeMatch, type MatchUpdate } from "@/components/matching/MatchingStatusBanner";
 import { useBookingSnapshot, type ClientBookingSnapshot } from "@/hooks/useBookingSnapshot";
 import dynamic from "next/dynamic";
 
@@ -92,6 +92,7 @@ function CheckoutContent() {
       });
       const data = await res.json();
       if (data.success) {
+        setMatchSearch(mergeMatch({},data.booking));
         setBookingId(data.booking._id);
         setStatus(data.booking.status);
         if (data.booking.status === "scheduled") router.replace(`/checkout?bookingId=${data.booking._id}`);
@@ -242,14 +243,13 @@ function CheckoutContent() {
     if (!bookingId) return;
     const result = await fetch(`/api/booking/${bookingId}/cancel`, { method: "POST" });
     if (!result.ok) return alert("Could not cancel. Refresh to check ride status.");
+    version.current++;
     setStatus("cancelled");
   };
 
-  const [matchSearch, setMatchSearch] = useState<{
-    message?: string;
-    radiusKm?: number;
-    etaMinutes?: number;
-  }>({});
+  const [matchSearch, setMatchSearch] = useState<MatchUpdate>({});
+  const [delayed, setDelayed] = useState(false);
+  const version = useRef(0);
 
   const [, setLiveBooking] = useState<{
     _id: string;
@@ -260,15 +260,32 @@ function CheckoutContent() {
     if (bookingId) setLiveBooking({ _id: bookingId, status });
   }, [bookingId, status]);
 
-  const syncActiveBooking = async () => {
+  const syncActiveBooking = useCallback(async () => {
     if (!bookingId) return;
-    const res = await fetch(`/api/booking/${bookingId}`).catch(() => null);
-    if (!res?.ok) return;
-    const ride = await res.json();
-    setSavedRide(ride);
-    setStatus(ride.status);
-    if (["confirmed", "arriving", "arrived", "started", "completed"].includes(ride.status)) router.replace(`/ride/${ride._id}`);
-  };
+    const request = ++version.current;
+    try {
+      const res = await fetch("/api/booking/" + bookingId, { cache: "no-store", signal: AbortSignal.timeout(8000) });
+      if (!res.ok) throw new Error("Booking sync failed");
+      const ride = await res.json();
+      if (request !== version.current || ride._id !== bookingId) return;
+      setDelayed(false);
+      setSavedRide(ride);
+      if (ride.status === "requested") setMatchSearch(prev => mergeMatch(prev,ride));
+      setStatus(prev => prev === "payment" && ride.status === "awaiting_payment" ? prev : ride.status);
+      if (["confirmed", "arriving", "arrived", "started", "completed"].includes(ride.status)) router.replace("/ride/" + ride._id);
+    } catch {
+      if (request === version.current) setDelayed(true);
+    }
+  }, [bookingId, router]);
+
+  // A missed socket event must not strand a rider after an offer expires.
+  useEffect(() => {
+    if (status !== "requested" || !bookingId) return;
+    const timer = setInterval(() => {
+      if (!document.hidden) void syncActiveBooking();
+    }, 10000);
+    return () => { clearInterval(timer); version.current++; };
+  }, [bookingId, status, syncActiveBooking]);
 
   useBookingRealtime<{ _id: string; status: Status }>({
     bookingId: bookingId ?? undefined,
@@ -276,11 +293,9 @@ function CheckoutContent() {
     setBooking: setLiveBooking,
     onReconnect: syncActiveBooking,
     onPatch: (patch) => {
-      setMatchSearch({
-        message: patch.searchingMessage as string | undefined,
-        radiusKm: patch.matchRadiusKm as number | undefined,
-        etaMinutes: patch.dispatchEtaMinutes as number | undefined,
-      });
+      version.current++;
+      setDelayed(false);
+      if (patch.status === "requested") setMatchSearch(prev => mergeMatch(prev, patch));
     },
     onStatusChange: (nextStatus, bid) => {
       setStatus(nextStatus as Status);
@@ -303,6 +318,7 @@ function CheckoutContent() {
       const data = await res.json();
       const ride = resumeId ? (res.ok ? data : null) : data.booking;
       if (ride && !(quote?.scheduledAt && !resumeId)) {
+        setMatchSearch(mergeMatch({},ride));
         setBookingId(ride._id);
         setSavedRide(ride);
         setStatus(ride.status);
@@ -371,7 +387,7 @@ function CheckoutContent() {
   }
 
   return (
-    <div className="min-h-screen bg-zinc-100 px-4 py-12">
+    <div className="min-h-dvh bg-zinc-100 px-4 pt-[max(16px,env(safe-area-inset-top))] pb-[max(28px,env(safe-area-inset-bottom))]">
 
       {/* subtle dot grid */}
       <div className="fixed inset-0 pointer-events-none"
@@ -398,8 +414,8 @@ function CheckoutContent() {
             <div className="h-px w-8 bg-zinc-900" />
             <span className="text-[10px] font-black uppercase tracking-[0.2em] text-zinc-400">Booking</span>
           </div>
-          <h1 className="text-4xl font-black tracking-tight text-zinc-900">Checkout</h1>
-          <p className="text-zinc-400 text-sm mt-1.5 font-medium">Review your ride and confirm</p>
+          <h1 className="text-4xl font-black tracking-tight text-zinc-900">{status === "idle" ? "Checkout" : "Your ride"}</h1>
+          <p className="text-zinc-400 text-sm mt-1.5 font-medium">{status === "idle" ? "Review your ride and confirm" : pickup + " → " + drop}</p>
         </motion.div>
 
         {/* ── GRID ── */}
@@ -561,11 +577,11 @@ function CheckoutContent() {
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.14, duration: 0.5, ease: [0.22, 1, 0.36, 1], layout: { type: "spring", stiffness: 300, damping: 30 } }}
-            className="bg-white rounded-3xl border border-zinc-200 overflow-hidden shadow-[0_4px_24px_rgba(0,0,0,0.07)] flex flex-col"
+            className={`bg-white rounded-3xl border border-zinc-200 overflow-hidden shadow-sm flex flex-col ${status === "idle" ? "" : "order-first lg:order-last"}`}
           >
             <motion.div layout className="h-1 bg-zinc-900" />
 
-            <div className="flex-1 p-8 sm:p-10 flex flex-col">
+            <div className="flex-1 p-5 sm:p-10 flex flex-col">
               <AnimatePresence mode="wait">
 
                 {/* ── IDLE ── */}
@@ -625,41 +641,11 @@ function CheckoutContent() {
                     transition={{ duration: 0.35 }}
                     className="flex flex-col flex-1 items-center justify-center gap-6 text-center"
                   >
-                    {/* High fidelity pulsing ring */}
-                    <div className="relative flex items-center justify-center w-24 h-24">
-                      <motion.div
-                        animate={{ scale: [1, 2, 1], opacity: [0.4, 0, 0.4] }}
-                        transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
-                        className="absolute inset-0 rounded-full bg-zinc-900/10 border-2 border-zinc-900/30"
-                      />
-                      <motion.div
-                        animate={{ scale: [1, 1.5, 1], opacity: [0.6, 0.1, 0.6] }}
-                        transition={{ duration: 2, repeat: Infinity, ease: "easeInOut", delay: 0.5 }}
-                        className="absolute w-16 h-16 rounded-full bg-zinc-950/5 border border-zinc-900/20"
-                      />
-                      <div className="relative w-12 h-12 rounded-full bg-zinc-900 flex items-center justify-center shadow-lg">
-                        <Loader2 size={20} className="text-white animate-spin" />
-                      </div>
+                    <div className="rounded-full bg-emerald-100 p-4 text-emerald-900">
+                      <VehicleIcon size={32}/>
                     </div>
-                    <div>
-                      <h3 className="text-xl font-black text-zinc-900 mb-1">Searching nearby riders…</h3>
-                      <p className="text-zinc-400 text-sm font-medium">Matching you with live {vehicle} partners near pickup</p>
-                    </div>
-                    <MatchingStatusBanner
-                      message={matchSearch.message}
-                      radiusKm={matchSearch.radiusKm}
-                      etaMinutes={matchSearch.etaMinutes}
-                    />
-                    {/* Animated dots */}
-                    <div className="flex gap-1.5">
-                      {[0, 1, 2].map(i => (
-                        <motion.div key={i}
-                          animate={{ opacity: [0.2, 1, 0.2] }}
-                          transition={{ duration: 1.2, repeat: Infinity, delay: i * 0.3 }}
-                          className="w-2 h-2 rounded-full bg-zinc-900"
-                        />
-                      ))}
-                    </div>
+                    <h3 className="text-xl font-bold text-zinc-900">Finding your driver</h3>
+                    <MatchingStatusBanner match={matchSearch} delayed={delayed} />
                     <motion.button
                       whileTap={{ scale: 0.95 }}
                       onClick={handleCancelBooking}

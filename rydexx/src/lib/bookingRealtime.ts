@@ -21,6 +21,7 @@ export type BookingClientPayload = {
   sosTriggered?: boolean;
   sosTriggeredAt?: string | Date | null;
   isForceDispatched?: boolean;
+  driverAssignedAt?: string;
   matchRadiusMeters?: number;
   matchRadiusKm?: number;
   dispatchEtaMinutes?: number;
@@ -59,6 +60,8 @@ export function serializeBookingForClient(booking: Record<string, unknown>): Boo
 
   return {
     bookingId: String(booking._id),
+    ...(booking.status === "requested" && booking.driverAssignedAt instanceof Date
+      ? {driverAssignedAt: booking.driverAssignedAt.toISOString()} : {}),
     status: booking.status as string | undefined,
     paymentStatus: booking.paymentStatus as string | undefined,
     paymentMethod: booking.paymentMethod as string | undefined,

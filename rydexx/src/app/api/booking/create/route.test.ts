@@ -70,6 +70,8 @@ it("books once, accepts, selects cash and completes both OTP legs with private r
   const [first, second] = await Promise.all([book(), book()]);
   const { booking } = await first.json();
   expect(booking.status).toBe("requested");
+  expect(booking.matchRadiusMeters).toBe(5000);
+  expect(Date.parse(booking.driverAssignedAt)).toBeGreaterThan(0);
   expect(await preview()).toMatchObject({nearbyCount: 0, areas: [], vehicles: []});
   expect((await second.json()).booking._id).toBe(booking._id);
   expect(vi.mocked(emitToSocketServer).mock.calls.filter(([e]) => e.event === "new-booking")).toHaveLength(1);
