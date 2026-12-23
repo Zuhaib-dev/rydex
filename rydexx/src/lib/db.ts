@@ -18,6 +18,11 @@ const connectDb = async () => {
       bufferCommands: false,        // Don't buffer ops before connection — fail fast
       serverSelectionTimeoutMS: 5000, // Give up selecting a server after 5s
       socketTimeoutMS: 30000,       // Kill idle socket after 30s
+    }).catch(error => {
+      // Let the next request retry an initial outage. All current callers
+      // still receive the failure from the same connection attempt.
+      cached.promise = null;
+      throw error;
     });
   }
 
