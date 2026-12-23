@@ -32,7 +32,11 @@ const AI_SUGGESTIONS = [
   "Can you come to the main gate?",
 ];
 
-export default function RideChat({
+export default function RideChat(props: RideChatProps) {
+  return <RideConversation key={props.rideId} {...props}/>;
+}
+
+function RideConversation({
   currentRole,
   rideId,
   driverName = "Driver",
@@ -49,6 +53,7 @@ export default function RideChat({
   const [isMeTyping, setIsMeTyping]   = useState(false);
   const typingTimeoutRef              = useRef<NodeJS.Timeout | null>(null);
 
+  const localSequence = useRef(0);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const containerRef   = useRef<HTMLDivElement>(null);
 
@@ -61,13 +66,20 @@ export default function RideChat({
   }, [messages, isTyping]);
 
   useEffect(() => {
-    axios
-      .post(`/api/chat/get-all`, { rideId })
+    const controller = new AbortController();
+    const signal = controller.signal;
+    axios.post("/api/chat/get-all", { rideId }, { signal })
       .then(res => {
-        setMessages(res.data.messages);
-        // Mark all loaded opposite-sender messages as read in database
-        void axios.post(`/api/chat/read`, { rideId });
+        if (signal.aborted || !Array.isArray(res.data?.messages)) return;
+        const history: Message[] = res.data.messages;
+        const ids = new Set(history.map(message => message._id ?? message.id));
+        setMessages(current => [...history, ...current.filter(message => !ids.has(message._id ?? message.id))]);
+        return axios.post("/api/chat/read", { rideId }, { signal });
+      })
+      .catch(() => {
+        if (!signal.aborted) console.warn("Ride chat history unavailable");
       });
+    return () => controller.abort();
   }, [rideId]);
 
   useEffect(() => {
@@ -167,7 +179,7 @@ export default function RideChat({
     socket.emit("chat-typing", { rideId, sender: currentRole, isTyping: false });
 
     // Append temporary message for instant local UI rendering
-    const tempId = `temp-${Date.now()}`;
+    const tempId = `temp-${++localSequence.current}`;
     const tempMessage: Message = {
       id: tempId,
       text: text.trim(),
@@ -188,6 +200,7 @@ export default function RideChat({
       });
 
       const message = res.data.message;
+      if (!message?.text) throw new Error("Message was not saved");
       
       // Replace temporary message with the actual database-persisted message
       setMessages(prev =>
