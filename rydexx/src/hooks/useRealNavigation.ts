@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef } from "react";
+import { routeProgress } from "@/lib/routeProgress";
 import { distanceMeters } from "@/lib/mapboxRouting";
 import type { RouteInstruction } from "@/lib/routeInstructions";
 import { generateTurnSteps, type TurnStep } from "./useNavigationSimulator";
@@ -36,22 +37,14 @@ export function useRealNavigation(
       return null;
     }
 
-    let closestIndex = 0;
-    let closestDistance = Infinity;
-    for (let i = 0; i < routeCoords.length; i++) {
-      const distance = distanceMeters(currentLocation, [routeCoords[i][1], routeCoords[i][0]]);
-      if (distance < closestDistance) {
-        closestDistance = distance;
-        closestIndex = i;
-      }
-    }
-
-    const currentDistance = cumulativeDistances[closestIndex] ?? 0;
-    const nextTurn = turnSteps.find((step) => step.distanceFromStart > currentDistance + 15)
-      ?? turnSteps[turnSteps.length - 1];
+    const {travelled, offRouteMeters} = routeProgress(currentLocation,routeCoords,cumulativeDistances);
+    if (offRouteMeters > 100) return null;
+    const end = cumulativeDistances[cumulativeDistances.length-1];
+    const nextTurn = turnSteps.find(step => step.distanceFromStart > travelled + 3)
+      ?? {type:"destination" as const, instruction:"Approach destination", distanceFromStart:end};
     return {
       nextTurnStep: nextTurn,
-      nextTurnDistance: Math.max(0, nextTurn.distanceFromStart - currentDistance),
+      nextTurnDistance: Math.max(0, nextTurn.distanceFromStart - travelled),
     };
   }, [currentLocation, routeCoords, turnSteps, cumulativeDistances]);
 

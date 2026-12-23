@@ -512,7 +512,7 @@ export default function LiveRideMap({
         {...getMapProps()}
         attributionControl={false}
         onMoveStart={event => {
-          if (!isDriver && event.originalEvent) setExploring(true);
+          if (!isSimActive && event.originalEvent) setExploring(true);
         }}
         onLoad={() => setMapLoaded(true)}
       >
@@ -625,25 +625,25 @@ export default function LiveRideMap({
         )}
       </Map>
 
-      {!isDriver && exploring && followDriver && (
+      {exploring && followDriver && (
         <button type="button" onClick={() => setExploring(false)}
-          className="absolute bottom-44 right-4 z-30 flex min-h-11 items-center gap-2 rounded-full bg-white px-4 text-sm font-semibold text-zinc-950 shadow-xl lg:bottom-6">
-          <LocateFixed size={17}/> Follow driver
+          className={`absolute right-4 z-30 flex min-h-11 items-center gap-2 rounded-full bg-white px-4 text-sm font-semibold text-zinc-950 shadow-xl lg:bottom-6 ${isDriver ? "bottom-3" : "bottom-44"}`}>
+          <LocateFixed size={17}/> {isDriver ? "Recenter" : "Follow driver"}
         </button>
       )}
 
       {/* Floating turn-by-turn Navigation Panel */}
       {showNavHUD && (
-        <div className="absolute top-20 left-4 right-4 md:left-6 md:right-auto md:w-[360px] bg-zinc-950/90 border border-zinc-800 text-white p-5 rounded-3xl shadow-2xl backdrop-blur-md z-50 flex flex-col gap-4">
+        <div className="absolute top-[max(12px,env(safe-area-inset-top))] left-3 right-3 md:left-6 md:right-auto md:w-[360px] bg-zinc-950/95 border border-zinc-800 text-white p-3 rounded-2xl shadow-xl z-50 flex flex-col gap-2">
           <div className="flex items-center gap-4">
             <div className="p-3 bg-zinc-900 border border-zinc-800 rounded-2xl shrink-0">
               {activeNextTurnStep ? getTurnIcon(activeNextTurnStep.type) : <ArrowUp className="h-6 w-6 text-landing-accent" />}
             </div>
             <div className="flex-1 min-w-0">
               <p className="text-[10px] uppercase font-bold tracking-widest text-landing-accent">
-                {activeNextTurnDistance > 0 ? `In ${Math.round(activeNextTurnDistance)} meters` : "Arrived"}
+                {activeNextTurnDistance > 1000 ? `In ${(activeNextTurnDistance/1000).toFixed(1)} km` : activeNextTurnDistance > 1 ? `In ${Math.round(activeNextTurnDistance)} meters` : "Nearby"}
               </p>
-              <h4 className="text-sm font-black truncate text-white">
+              <h4 className="text-sm font-bold line-clamp-2 text-white">
                 {activeNextTurnStep ? activeNextTurnStep.instruction : "Arrived at destination"}
               </h4>
             </div>
@@ -657,13 +657,9 @@ export default function LiveRideMap({
             )}
           </div>
 
-          {/* Progress Bar */}
-          <div className="w-full bg-zinc-900 h-1.5 rounded-full overflow-hidden border border-zinc-800">
-            <div
-              className="bg-linear-to-r from-landing-accent to-emerald-400 h-full rounded-full transition-all duration-350"
-              style={{ width: isSimActive ? `${progress}%` : "100%" }}
-            />
-          </div>
+          {isSimActive && <div className="h-1.5 overflow-hidden rounded-full bg-zinc-900">
+            <div className="h-full origin-left bg-emerald-400" style={{transform: "scaleX("+progress/100+")"}}/>
+          </div>}
 
           {isSimActive ? (
             <div className="flex items-center justify-between text-xs text-zinc-400 border-t border-zinc-900 pt-3">
@@ -680,14 +676,14 @@ export default function LiveRideMap({
               </div>
             </div>
           ) : (
-            <div className="flex items-center justify-between text-xs text-zinc-400 border-t border-zinc-900 pt-3">
+            <div className="flex items-center justify-between text-xs text-zinc-400">
               <div className="flex items-center gap-1.5">
                 <Gauge size={13} className="text-landing-accent" />
                 <span className="font-semibold text-white">{Math.round(currentSpeed)} <span className="text-[10px] text-zinc-500 font-medium">km/h</span></span>
               </div>
               <div className="flex items-center gap-1.5">
                 <Clock size={13} className="text-landing-accent" />
-                <span className="font-semibold text-white">{formatEta(displayEta * 60)}</span>
+                <span className="font-semibold text-white">{displayEta > 0 ? Math.ceil(displayEta)+" min" : "Updating…"}</span>
               </div>
             </div>
           )}
@@ -758,12 +754,13 @@ export default function LiveRideMap({
 
       {/* Speedometer HUD */}
       {(status === "ongoing" || status === "arriving") && displayPosition && (
-        <div className="absolute bottom-[280px] md:bottom-24 right-4 z-40 pointer-events-none flex flex-col items-end gap-2">
+        <div className={`absolute z-40 pointer-events-none flex flex-col items-end gap-2 ${isDriver ? "bottom-4 left-4" : "bottom-[280px] md:bottom-24 right-4"}`}>
           {/* Mute Toggle outside of Simulator for Real Drivers */}
           {!showSimControls && isDriver && (
             <button
               onClick={() => setVoiceMuted(!voiceMuted)}
-              className={`pointer-events-auto flex h-10 w-10 items-center justify-center rounded-full shadow-lg transition-colors border backdrop-blur-md ${
+              aria-label={voiceMuted ? "Unmute navigation" : "Mute navigation"}
+              className={`pointer-events-auto flex h-12 w-12 items-center justify-center rounded-full shadow-lg transition-colors border backdrop-blur-md ${
                 voiceMuted 
                   ? "bg-zinc-900/80 border-zinc-700/50 text-zinc-400 hover:text-white" 
                   : "bg-emerald-500/20 border-emerald-500/50 text-emerald-400"
@@ -774,7 +771,7 @@ export default function LiveRideMap({
             </button>
           )}
 
-          <div 
+          {!showNavHUD && <div 
             className={`flex flex-col items-center justify-center w-16 h-16 rounded-full border-4 shadow-2xl backdrop-blur-xl transition-colors duration-500 ${
               currentSpeed > 60 
                 ? "bg-red-500/10 border-red-500 shadow-[0_0_20px_rgba(239,68,68,0.3)] text-red-50" 
@@ -787,7 +784,7 @@ export default function LiveRideMap({
               {Math.round(currentSpeed)}
             </span>
             <span className="text-[9px] font-bold uppercase text-zinc-400 mt-0.5">km/h</span>
-          </div>
+          </div>}
         </div>
       )}
 

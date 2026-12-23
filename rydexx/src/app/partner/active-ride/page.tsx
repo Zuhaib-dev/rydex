@@ -7,7 +7,7 @@ import {
   User2,
   Car,
   IndianRupee,
-  ChevronUp,
+  ChevronUp, Navigation,
   Clock,
   CheckCircle2,
   MapPin,
@@ -176,6 +176,7 @@ export default function DriverRidePage() {
   const [mockPosition, setDriverPos] = useState<[number, number] | null>(null);
   const [pickupPos, setPickupPos] = useState<[number, number] | null>(null);
   const [dropPos, setDropPos] = useState<[number, number] | null>(null);
+  const [statsPhase,setStatsPhase] = useState<string>();
   const [etaToPickup, setEtaToPickup] = useState(0);
   const [etaToDrop, setEtaToDrop] = useState(0);
   const [distanceToPickup, setDistanceToPickup] = useState(0);
@@ -303,14 +304,14 @@ export default function DriverRidePage() {
   /* ── GPS — only for active rides, uses shared location to avoid throttling ── */
   const tracking = Boolean(booking?._id && ["confirmed", "arriving", "arrived", "started"].includes(booking.status));
   useActiveRideTracking(tracking);
-  const { position: rawPosition, speedKmh, headingDegrees } = useSharedLocation(tracking);
+  const { position: rawPosition, speedKmh, headingDegrees, error:gpsError } = useSharedLocation(tracking);
   const [now, setNow] = useState(Date.now);
   const lastDeviation = useRef(0);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 2000);
     return () => clearInterval(timer);
   }, []);
-  const fresh = rawPosition && now - rawPosition.timestamp < 20000;
+  const fresh = !gpsError && rawPosition && now - rawPosition.timestamp < 20000;
   const driverPos = useMemo(() => mockPosition ?? (rawPosition && fresh
     ? [rawPosition.coords.latitude, rawPosition.coords.longitude] as [number, number] : null), [mockPosition, fresh, rawPosition]);
   useEffect(() => {
@@ -461,9 +462,11 @@ export default function DriverRidePage() {
 
   const isActive = ["confirmed", "arriving", "arrived", "started"].includes(status);
   const canChat = ["confirmed", "arriving", "arrived"].includes(status);
-  const displayEta = mapStatus === "arrived" ? 0 : mapStatus === "arriving" ? etaToPickup : etaToDrop;
-  const displayDistance =
-    mapStatus === "arrived" ? 0 : mapStatus === "arriving" ? distanceToPickup : distanceToDrop;
+  const dropLeg = status === "started";
+  const target = dropLeg ? dropPos : pickupPos;
+  const routeReady = driverPos && statsPhase === mapStatus && (mapStatus === "ongoing" || mapStatus === "arriving");
+  const displayEta = routeReady ? Math.ceil(dropLeg ? etaToDrop : etaToPickup) : 0;
+  const displayDistance = dropLeg ? distanceToDrop : distanceToPickup;
 
   const panelProps = {
     booking,
@@ -472,7 +475,6 @@ export default function DriverRidePage() {
     isActive,
     canChat,
     displayEta,
-    displayDistance,
     chatOpen,
     unreadCount,
     setUnreadCount,
@@ -490,7 +492,7 @@ export default function DriverRidePage() {
   return (
     <div className="h-dvh w-full bg-zinc-100 flex flex-col lg:flex-row overflow-hidden">
       {/* MAP */}
-      <div className="relative flex-1 h-full z-0">
+      <div className="relative min-h-0 min-w-0 flex-1 z-0">
         <LiveRideMap
           key={booking?._id}
           driverLocation={driverPos}
@@ -508,13 +510,16 @@ export default function DriverRidePage() {
             distanceToDrop,
             durationToDrop,
           }) => {
+            setStatsPhase(mapStatus);
             setDistanceToPickup(distanceToPickup);
             setEtaToPickup(durationToPickup);
             setDistanceToDrop(distanceToDrop);
             setEtaToDrop(durationToDrop);
           }}
         />
-        {!driverPos && <span role="status" className="absolute top-24 left-4 rounded-xl bg-white px-3 py-2 text-xs shadow">Waiting for GPS</span>}
+        {tracking && !driverPos && <span role="status" className="absolute top-[max(16px,env(safe-area-inset-top))] left-4 rounded-xl bg-white px-3 py-2 text-xs shadow">
+          {gpsError?.code === 1 ? "Enable location access for navigation" : "Waiting for GPS"}
+        </span>}
         {/* Mock GPS button — development only, stripped from production build */}
         {process.env.NODE_ENV !== "production" && handleMockGPS && (
           <button
@@ -525,29 +530,26 @@ export default function DriverRidePage() {
             <span>{booking.status === "started" ? "Mock GPS near Drop" : "Mock GPS near Pickup"}</span>
           </button>
         )}
-        <motion.div
-          initial={{ opacity: 0, y: -16 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ delay: 0.3, duration: 0.5 }}
-          className="absolute top-4 left-1/2 -translate-x-1/2 z-500 pointer-events-none"
-        >
-          <div className="flex items-center gap-2 bg-white/95 backdrop-blur-sm px-4 py-2 rounded-full shadow-lg border border-zinc-100">
-            <span className={`w-2 h-2 rounded-full ${cfg.dot} animate-pulse`} />
-            <span className="text-xs font-semibold tracking-wide text-zinc-900">
-              {cfg.label}
-            </span>
-          </div>
-        </motion.div>
       </div>
 
-      <aside className={`fixed inset-x-0 bottom-0 z-20 flex flex-col rounded-t-3xl bg-white text-zinc-950 shadow-xl lg:static lg:h-full lg:w-[420px] lg:rounded-none ${expanded ? "h-[82dvh]" : "max-h-[60dvh] lg:max-h-none"}`}>
+      <aside className={`relative z-20 flex shrink-0 flex-col rounded-t-3xl bg-white text-zinc-950 shadow-xl lg:h-full lg:w-[420px] lg:rounded-none ${expanded ? "h-[82dvh]" : "max-h-[75dvh] lg:max-h-none"}`}>
+        <div className="flex items-center gap-2 pr-4">
         <button type="button" aria-expanded={expanded} onClick={() => setExpanded(value=>!value)}
-          className="flex min-h-14 items-center justify-between gap-2 border-b border-zinc-100 px-5 py-3 text-left lg:pointer-events-none">
+          className="flex min-h-14 min-w-0 flex-1 items-center justify-between gap-2 pl-5 py-3 text-left lg:pointer-events-none">
           <span className="min-w-0"><strong className="block text-base">{cfg.label}</strong>
-            <span className="block truncate text-sm text-zinc-600">{status === "started" ? booking.dropAddress : booking.pickupAddress}</span>
+            <span className="block truncate text-sm text-zinc-600">{dropLeg ? booking.dropAddress : booking.pickupAddress}</span>
+            {displayEta > 0 && <span className="block text-xs font-semibold text-emerald-800">{displayDistance.toFixed(1)} km · {displayEta} min</span>}
+            {unreadCount > 0 && <span className="block text-xs text-blue-700">{unreadCount} unread</span>}
           </span>
           <ChevronUp className={`shrink-0 lg:hidden ${expanded ? "rotate-180" : ""}`} size={20}/>
         </button>
+        {isActive && status !== "arrived" && <a aria-label={dropLeg ? "Navigate to drop-off" : "Navigate to pickup"}
+          href={"https://www.google.com/maps/dir/?api=1&travelmode=driving&destination="+target.join(",")}
+          target="_blank" rel="noopener noreferrer" className="flex min-h-12 items-center gap-2 rounded-xl bg-zinc-100 px-3 text-sm font-semibold">
+          <Navigation size={17}/> Maps
+        </a>}
+        </div>
+        {dropLeg && <p className="px-5 text-xs font-semibold text-zinc-700">{getPaymentSummary(booking).label}</p>}
         {syncFailed && <button role="status" onClick={()=>fetchActiveBooking(true)} className="bg-amber-50 p-3 text-sm">Ride update delayed · Retry</button>}
         <div className={`min-h-0 flex-1 overflow-y-auto overscroll-contain lg:block ${expanded ? "" : "hidden"}`}>
           <PanelContent {...panelProps} />
@@ -608,10 +610,7 @@ function PanelContent({
                 ETA
               </p>
               <p className="text-lg font-black text-zinc-900 leading-none mt-0.5">
-                {Math.round(displayEta)}
-                <span className="text-xs font-normal text-zinc-400 ml-0.5">
-                  min
-                </span>
+                {status === "arrived" ? "Arrived" : displayEta > 0 ? displayEta + " min" : "Updating…"}
               </p>
             </div>
           </div>
