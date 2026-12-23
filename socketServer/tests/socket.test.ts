@@ -13,6 +13,12 @@ vi.mock("ioredis", () => {
       constructor(options?: any) {
         super(options);
         (this as any).config = vi.fn().mockResolvedValue("OK");
+        // ioredis-mock does not support GEOADD inside Lua.
+        this.eval = vi.fn(async (_script, _keys, key, _geo, previous, next) => {
+          if (((await this.get(key)) ?? "") !== previous) return 0;
+          await this.set(key, next, "EX", 45);
+          return 1;
+        });
         (this as any).geoadd = vi.fn().mockResolvedValue(1);
         (this as any).zrem = vi.fn().mockResolvedValue(1);
       }
@@ -326,13 +332,14 @@ describe("WebSocket Realtime Integration Tests", () => {
           partnerStatus: "approved",
         });
 
-        const spy = vi.spyOn(User, "findOneAndUpdate");
+        const spy = vi.spyOn(User, "findOne");
 
         tempClientSocket = authenticatedSocket(testDriver._id.toString());
         tempClientSocket.on("connect", () => {
           tempClientSocket.emit("identity", testDriver._id.toString());
 
           setTimeout(() => {
+            spy.mockClear();
             // Send 12 rapid updates
             for (let i = 0; i < 12; i++) {
               tempClientSocket.emit("update-location", { latitude: 10 + i, longitude: 20 + i });
@@ -341,7 +348,7 @@ describe("WebSocket Realtime Integration Tests", () => {
             // Wait for socket server to process all events
             setTimeout(() => {
               try {
-                // Should only update 10 times, the last 2 should be throttled
+                // Only ten requests should reach the account check.
                 expect(spy).toHaveBeenCalledTimes(10);
                 
                 tempClientSocket.on("disconnect", () => {
@@ -412,15 +419,23 @@ describe("WebSocket Realtime Integration Tests", () => {
       to.on("driver-location", received);
       const join = (client: typeof from) => new Promise<boolean>(resolve => client.emit("join-booking", bookingId, resolve));
       expect(await Promise.all([join(from), join(to)])).toEqual([true, true]);
-      const fix = { bookingId, latitude: 34, longitude: 74, status: "completed" };
+      const fix = { bookingId, latitude: 34, longitude: 74, status: "completed", at: Date.now() };
       from.emit("driver-location-update", fix);
       await vi.waitFor(() => expect(received).toHaveBeenCalledWith(expect.objectContaining({ status: "started" })));
+      from.emit("update-location", { ...fix, at: fix.at - 500 });
+      await new Promise(resolve => setTimeout(resolve, 70));
+      expect(received).toHaveBeenCalledTimes(1);
+      to.emit("leave-booking", bookingId);
+      expect(await join(to)).toBe(true);
+      await vi.waitFor(() => expect(received).toHaveBeenCalledTimes(2));
+      expect(received.mock.calls[1][0].sequence).toBe(received.mock.calls[0][0].sequence);
+      received.mockClear();
       await Booking.updateOne({ _id: bookingId }, { status: "completed" });
       await new Promise(resolve => setTimeout(resolve, 450));
-      from.emit("driver-location-update", fix);
+      from.emit("driver-location-update", { ...fix, at: Date.now() });
       expect(await join(from)).toBe(false);
       await new Promise(resolve => setTimeout(resolve, 100));
-      expect(received).toHaveBeenCalledTimes(1);
+      expect(received).not.toHaveBeenCalled();
     } finally { from.disconnect(); to.disconnect(); }
   });
 

@@ -1,3 +1,4 @@
+import { lastRideFix, recordFix, trackingStatuses, type Fix } from "../services/tracking.js";
 import { Server, Socket } from "socket.io";
 import mongoose from "mongoose";
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -12,7 +13,7 @@ import { incrementCronConnectionCount } from "../services/cron.js";
 
 const activeAudioBroadcasts = new Map<string, { token: string, expires: number }>();
 const LIVE_LOCATION_MAX_AGE_MS = 45_000;
-const MAX_LOCATION_ACCURACY_METERS = 150;
+
 
 // Declare typed interfaces for Socket events
 export interface ServerToClientEvents {
@@ -351,14 +352,14 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
       }
     });
 
-    const trackingStatuses = ["confirmed", "arriving", "arrived", "started"];
+
     const activeDriver = async (bookingId: string) => {
       if (!socket.userId || !/^[a-f0-9]{24}$/i.test(bookingId)) return null;
       return Booking.findOne({
         _id: bookingId, driver: socket.userId, status: { $in: trackingStatuses },
       }).select("status user").lean().catch(() => null);
     };
-    let lastRideFix = 0;
+
     socket.on("join-booking", async (bookingId: string, acknowledge?: (joined: boolean) => void) => {
       const reply = (joined: boolean) => {
         if (typeof acknowledge === "function") acknowledge(joined);
@@ -378,7 +379,7 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
             { user: socket.userId, status: { $in: ["scheduled", "requested", "awaiting_payment", ...trackingStatuses] } },
             { driver: socket.userId, status: { $in: ["awaiting_payment", ...trackingStatuses] } },
           ],
-        }).select("driver").lean();
+        }).select("driver status").lean();
         if (!booking) {
           reply(false);
           return;
@@ -388,6 +389,10 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
           await socket.join(`booking-driver-${bookingId}`);
         }
         reply(true);
+        if (trackingStatuses.includes(booking.status) && String(booking.driver) !== socket.userId) {
+          const fix = await lastRideFix(String(booking.driver), bookingId).catch(() => null);
+          if (fix && socket.rooms.has(`booking-${bookingId}`)) socket.emit("driver-location", { ...fix, bookingId, status: booking.status });
+        }
       } catch (err) {
         console.error("Failed to authorize booking room join:", err);
         reply(false);
@@ -400,88 +405,29 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
       socket.leave(`booking-driver-${bookingId}`);
     });
 
-    socket.on("driver-location-update", async (data) => {
-      const bookingId = typeof data?.bookingId === "string" ? data.bookingId : "";
-      if (!socket.userId || !/^[0-9a-fA-F]{24}$/.test(bookingId)) return;
-      if (!socket.rooms.has(`booking-driver-${bookingId}`)) return;
-      if (data.driverId && String(data.driverId) !== String(socket.userId)) return;
-      if (
-        typeof data.latitude !== "number" || !Number.isFinite(data.latitude) || Math.abs(data.latitude) > 90 ||
-        typeof data.longitude !== "number" || !Number.isFinite(data.longitude) || Math.abs(data.longitude) > 180
-      ) return;
-
-      const receivedAt = Date.now();
-      const fixAt = typeof data.at === "number" && Number.isFinite(data.at) ? data.at : receivedAt;
-      if (fixAt > receivedAt + 5_000 || receivedAt - fixAt > 20_000) return;
-      if (
-        typeof data.accuracy === "number" &&
-        Number.isFinite(data.accuracy) &&
-        data.accuracy > MAX_LOCATION_ACCURACY_METERS
-      ) return;
-
-      if (receivedAt - lastRideFix < 400) return;
-      lastRideFix = receivedAt;
-      const ride = await activeDriver(bookingId);
-      if (!ride) return;
-      const at = fixAt;
-      const speedKmh = typeof data.speedKmh === "number" && Number.isFinite(data.speedKmh)
-        ? Math.max(0, Math.min(160, data.speedKmh))
-        : undefined;
-      const heading = typeof data.heading === "number" && Number.isFinite(data.heading)
-        ? ((data.heading % 360) + 360) % 360
-        : null;
-      const accuracy = typeof data.accuracy === "number" && Number.isFinite(data.accuracy)
-        ? Math.max(0, Math.min(10_000, data.accuracy))
-        : undefined;
-
-      io.to(`user-${ride.user}`).emit("driver-location", {
-        bookingId: data.bookingId,
-        latitude: data.latitude,
-        longitude: data.longitude,
-        status: ride.status,
-        ...(speedKmh !== undefined ? { speedKmh } : {}),
-        heading,
-        ...(accuracy !== undefined ? { accuracy } : {}),
-        at,
-      });
-
-      const targetDriverId = socket.userId;
-
-      if (targetDriverId) {
-        const now = new Date();
-
-        // Throttle DB/Redis writes to once every 4 seconds per driver
-        const throttleKey = `lock:dbwrite:location:${targetDriverId}`;
-        try {
-          if (await redisPub.set(throttleKey, "1", "EX", 4, "NX") !== "OK") return;
-        } catch (err) {
-          console.error("DB write throttle error:", err);
-        }
-
-        try {
-          await User.updateOne(
-            { _id: targetDriverId },
-            {
-              location: {
-                type: "Point",
-                coordinates: [data.longitude, data.latitude],
-              },
-              lastLocationAt: now,
-              lastLocationUpdate: now,
-            }
-          );
-          await redisPub.geoadd("driver:locations:active", data.longitude, data.latitude, targetDriverId);
-          io.to("admin-dashboard").emit("admin-driver-location", {
-            driverId: String(targetDriverId),
-            latitude: data.latitude,
-            longitude: data.longitude,
-            at: now.getTime(),
-          });
-          notifyAdminMapThrottled();
-        } catch (err: any) {
-          console.error("Failed to update driver location in DB/Redis on driver-location-update:", err.message);
-        }
+    const publishFix = async (data: Omit<Fix, "at"> & { at?: number }, expectedBooking?: string) => {
+      const driver = socket.userId;
+      if (!driver || !data) return;
+      try {
+        const result = await recordFix(driver, data, expectedBooking);
+        if (!result) return;
+        const { fix, ride } = result;
+        if (ride) io.to(`user-${ride.user}`).emit("driver-location", {
+          ...fix, bookingId: String(ride._id), status: ride.status,
+        });
+        io.to("admin-dashboard").emit("admin-driver-location", { ...fix, driverId: driver });
+        notifyAdminMapThrottled();
+        if (!ride) notifyPublicAvailabilityThrottled("location");
+      } catch {
+        console.warn("[tracking] Unable to record driver fix");
       }
+    };
+    socket.on("update-location", data => publishFix(data));
+    // Compatibility for older clients until all active rides have drained.
+    socket.on("driver-location-update", data => {
+      if (typeof data?.bookingId !== "string" || !socket.rooms.has(`booking-driver-${data.bookingId}`)) return;
+      if (data.driverId && data.driverId !== socket.userId) return;
+      return publishFix(data, data.bookingId);
     });
 
     socket.on("route-deviation", async (data) => {
@@ -522,93 +468,6 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
       if (!socket.userId || !data?.rideId || !socket.rooms.has(`booking-${data.rideId}`)) return;
       const sender = socket.rooms.has(`booking-driver-${data.rideId}`) ? "driver" : "user";
       io.to(`booking-${data.rideId}`).emit("chat-read", { ...data, sender });
-    });
-
-    socket.on("update-location", async (payload) => {
-      if (!socket.userId || !payload) return;
-      const { latitude, longitude, accuracy, at } = payload;
-      if (
-        typeof latitude !== "number" || !Number.isFinite(latitude) || Math.abs(latitude) > 90 ||
-        typeof longitude !== "number" || !Number.isFinite(longitude) || Math.abs(longitude) > 180
-      ) return;
-
-      const receivedAt = Date.now();
-      const fixAt = typeof at === "number" && Number.isFinite(at) ? at : receivedAt;
-      if (fixAt > receivedAt + 5_000 || receivedAt - fixAt > 20_000) return;
-      if (typeof accuracy === "number" && Number.isFinite(accuracy) && accuracy > MAX_LOCATION_ACCURACY_METERS) return;
-
-      // Rate Limit Check: Max 10 location updates per 5 seconds (average 2/sec)
-      const timestamp = Date.now();
-      const rateLimitKey = `rate:limit:location:${socket.userId}`;
-      try {
-        const pipeline = redisPub.multi();
-        pipeline.zremrangebyscore(rateLimitKey, 0, timestamp - 5000);
-        pipeline.zcard(rateLimitKey);
-        pipeline.zadd(rateLimitKey, timestamp, `${timestamp}-${Math.random()}`);
-        pipeline.expire(rateLimitKey, 6);
-
-        const results = await pipeline.exec();
-        if (results && results[1]) {
-          const count = results[1][1] as number;
-          if (count >= 10) {
-            console.warn(`[RateLimiter] Driver ${socket.userId} throttled on update-location.`);
-            return; // Ignore update
-          }
-        }
-      } catch (err) {
-        console.error("Rate Limiter error on location update:", err);
-      }
-
-      const now = new Date(receivedAt);
-      const user = await User.findOneAndUpdate(
-        { _id: socket.userId, role: "partner", partnerStatus: "approved", isPartnerBlocked: { $ne: true } },
-        {
-          location: {
-            type: "Point",
-            coordinates: [longitude, latitude],
-          },
-          lastLocationAt: now,
-          lastLocationUpdate: now,
-        },
-        { returnDocument: "after", select: "role" }
-      ).lean();
-
-      if (user?.role === "partner") {
-        // Refresh Redis presence heartbeat (60s TTL)
-        await redisPub.set(`presence:driver:${socket.userId}`, "online", "EX", 60);
-
-        // Store coordinate in Redis active driver locations GeoSet
-        await redisPub.geoadd("driver:locations:active", longitude, latitude, socket.userId);
-
-        io.to("admin-dashboard").emit("admin-driver-location", {
-          driverId: String(user._id),
-          latitude,
-          longitude,
-          at: now.getTime(),
-        });
-        notifyAdminMapThrottled();
-        notifyPublicAvailabilityThrottled("location");
-
-        // Broadcast to active booking if present
-        try {
-          const activeBooking = await Booking.findOne({
-            driver: socket.userId,
-            status: { $in: ["confirmed", "arriving", "arrived", "started"] },
-          }).select("_id status user").lean();
-
-          if (activeBooking) {
-            io.to(`user-${activeBooking.user}`).emit("driver-location", {
-              bookingId: String(activeBooking._id),
-              latitude,
-              longitude,
-              status: activeBooking.status,
-              at: fixAt,
-            });
-          }
-        } catch (err: any) {
-          console.error("Failed to fetch active booking for location update broadcast:", err.message);
-        }
-      }
     });
 
     socket.on("partner-availability", async (payload) => {
