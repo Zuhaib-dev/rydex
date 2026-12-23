@@ -20,6 +20,7 @@ import {
 import { useNavigationSimulator } from "@/hooks/useNavigationSimulator";
 import { useRealNavigation } from "@/hooks/useRealNavigation";
 import {
+  LocateFixed,
   Sparkles,
   X,
   ArrowUpLeft,
@@ -123,7 +124,7 @@ function FollowDriver({
       zoom,
       pitch: 58,
       duration: 650,
-      essential: true,
+      essential: false,
     });
   }, [map, latitude, longitude, enabled]);
 
@@ -219,6 +220,7 @@ export default function LiveRideMap({
   driverHeading,
 }: Props) {
   const mapRef = useRef<MapRef | null>(null);
+  const [exploring, setExploring] = useState(false);
   const [mapLoaded, setMapLoaded] = useState(false);
   const [routePD, setRoutePD] = useState<GeoJSON.Feature | null>(null);
   const [baselineRoute, setBaselineRoute] = useState<Awaited<ReturnType<typeof fetchDrivingRoute>>>(null);
@@ -290,7 +292,7 @@ export default function LiveRideMap({
     if (!isDriver) setVoiceMuted(true);
   }, [isDriver, setVoiceMuted]);
   
-  const showNavHUD = showSimControls || (!isSimActive && activeNextTurnStep && status !== "completed" && status !== "searching" && activeLegCoords);
+  const showNavHUD = showSimControls || (isDriver && !isSimActive && activeNextTurnStep && status !== "completed" && status !== "searching" && activeLegCoords);
 
   // Dynamic values that switch between live GPS updates and simulator updates
   const displayPosition = useMemo(
@@ -355,6 +357,14 @@ export default function LiveRideMap({
     return () => ac.abort();
   }, [pickupLocation, dropLocation, vehicleType]);
 
+  const hasFix = Boolean(driverLocation);
+  useEffect(() => {
+    return () => {
+      routeAbortRef.current?.abort();
+      lastRouteFetchRef.current = 0;
+    };
+  }, [status, hasFix]);
+
   const refreshDriverRoutes = useCallback(
     async (driver: LatLng, force = false) => {
       const now = Date.now();
@@ -381,7 +391,13 @@ export default function LiveRideMap({
       });
 
       if (ac.signal.aborted) return;
-      if (!activeRoute) return;
+      if (!activeRoute) {
+        setActiveRoutePhase(null);
+        setEtaPickup(0);
+        setEtaDrop(0);
+        onStatsRef.current?.({distanceToPickup:0, durationToPickup:0, distanceToDrop:0, durationToDrop:0});
+        return;
+      }
 
       setRouteActive(routeToGeoJSON(activeRoute.geometry));
       setActiveRouteSteps(activeRoute.navigationSteps ?? []);
@@ -433,7 +449,7 @@ export default function LiveRideMap({
         pitch: 55,
         bearing: simBearing,
         duration: 350,
-        essential: true,
+        essential: false,
       });
     }
   }, [simPosition, isSimActive, simBearing]);
@@ -441,7 +457,7 @@ export default function LiveRideMap({
   const followDriver =
     mapLoaded && !!displayPosition && status !== "completed" && status !== "searching";
   
-  const followDriverEnabled = followDriver && !isSimActive;
+  const followDriverEnabled = followDriver && !isSimActive && !exploring;
   const canSimulate = process.env.NODE_ENV !== "production" && isDriver;
 
   const handleExitSimulation = () => {
@@ -495,14 +511,17 @@ export default function LiveRideMap({
         style={{ width: "100%", height: "100%" }}
         {...getMapProps()}
         attributionControl={false}
+        onMoveStart={event => {
+          if (!isDriver && event.originalEvent) setExploring(true);
+        }}
         onLoad={() => setMapLoaded(true)}
       >
         <FitRouteBounds
           points={boundsPoints}
-          active={mapLoaded && !isSimActive}
+          active={mapLoaded && !isSimActive && !exploring && !followDriverEnabled}
           phase={status}
         />
-        <FollowDriver position={displayPosition} enabled={followDriverEnabled} />
+        {followDriverEnabled && <FollowDriver position={displayPosition} enabled />}
 
         {/* Planned route glow */}
         {routePD && (
@@ -605,6 +624,13 @@ export default function LiveRideMap({
           />
         )}
       </Map>
+
+      {!isDriver && exploring && followDriver && (
+        <button type="button" onClick={() => setExploring(false)}
+          className="absolute bottom-44 right-4 z-30 flex min-h-11 items-center gap-2 rounded-full bg-white px-4 text-sm font-semibold text-zinc-950 shadow-xl lg:bottom-6">
+          <LocateFixed size={17}/> Follow driver
+        </button>
+      )}
 
       {/* Floating turn-by-turn Navigation Panel */}
       {showNavHUD && (

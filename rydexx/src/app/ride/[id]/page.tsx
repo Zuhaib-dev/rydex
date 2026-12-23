@@ -19,7 +19,7 @@ import {
   Download,
 } from "lucide-react";
 import { useParams, useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import RideChat from "@/components/RideChat";
 import { useRideSocket } from "@/hooks/useRideSocket";
@@ -64,13 +64,15 @@ interface BookingDetails {
   driver?: {
     _id: string;
     name: string;
+    ratingAverage?: number;
+    ratingCount?: number;
     lastLocationAt?: string;
     location?: {
       type: string;
       coordinates: [number, number];
     };
   };
-  vehicle?: { vehicleModel: string; number: string };
+  vehicle?: { vehicleModel: string; number?: string; vehicleNumber?: string };
   vehicleType: string;
   pickupAddress: string;
   dropAddress: string;
@@ -210,6 +212,8 @@ export default function RidePage() {
       document.removeEventListener("visibilitychange", updateTitle);
     };
   }, [unreadCount]);
+  const gesture = useRef({start: 0, moved: false});
+  const [statsPhase, setStatsPhase] = useState<RideMapPhase>();
   const [expanded, setExpanded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -453,7 +457,7 @@ export default function RidePage() {
   const isActive = !isCompleted && !isFailed;
 
   const nearDestination =
-    status === "started" && etaToDrop > 0 && etaToDrop <= 6;
+    isLive && statsPhase === "ongoing" && status === "started" && etaToDrop > 0 && etaToDrop <= 6;
 
   const cfg = nearDestination
     ? {
@@ -478,8 +482,9 @@ export default function RidePage() {
     ["confirmed", "arriving", "arrived", "started", "completed"].includes(status) &&
     !!booking.driver;
 
-  const displayEta =
-    mapPhase === "ongoing" || status === "started" ? etaToDrop : etaToPickup;
+  const rawEta = mapPhase === "ongoing" ? etaToDrop : etaToPickup;
+  const displayEta = isLive && statsPhase === mapPhase && status !== "arrived" && rawEta > 0
+    ? Math.ceil(rawEta) : 0;
   const displayDistance =
     mapPhase === "ongoing" || status === "started"
       ? distanceToDrop
@@ -505,12 +510,10 @@ export default function RidePage() {
   const panelProps = {
     booking,
     status,
-    cfg,
     isActive,
     canChat,
     showDriver,
     displayEta,
-    displayDistance,
     chatOpen,
     unreadCount,
     setUnreadCount,
@@ -531,7 +534,7 @@ export default function RidePage() {
   };
 
   return (
-    <div className="h-screen w-full bg-zinc-100 flex flex-col lg:flex-row overflow-hidden">
+    <div className="h-dvh w-full bg-zinc-100 flex flex-col lg:flex-row overflow-hidden">
       {/* ══ MAP ══ */}
       <div className="relative flex-1 h-full z-0">
         {booking.routePolyline &&
@@ -558,6 +561,7 @@ export default function RidePage() {
               distanceToDrop,
               durationToDrop,
             }) => {
+              setStatsPhase(mapPhase);
               setDistanceToPickup(distanceToPickup);
               setEtaToPickup(durationToPickup);
               setDistanceToDrop(distanceToDrop);
@@ -591,7 +595,7 @@ export default function RidePage() {
           initial={{ opacity: 0, y: -16 }}
           animate={{ opacity: 1, y: booking.sosTriggered ? 68 : 0 }}
           transition={{ duration: 0.3 }}
-          className="absolute top-4 left-4 right-4 z-40 flex flex-col items-center gap-2 pointer-events-none sm:left-1/2 sm:right-auto sm:-translate-x-1/2"
+          className="absolute top-[max(16px,env(safe-area-inset-top))] left-4 right-4 z-40 flex flex-col items-center gap-2 pointer-events-none sm:left-1/2 sm:right-auto sm:-translate-x-1/2"
         >
           <div className="flex flex-wrap items-center justify-center gap-2">
             <div className="flex items-center gap-2 rounded-full border border-white/10 bg-zinc-950/85 px-4 py-2 shadow-xl backdrop-blur-md">
@@ -622,7 +626,7 @@ export default function RidePage() {
               animate={{ opacity: 1, scale: 1 }}
               className="rounded-full border border-white/10 bg-white/95 px-3 py-1 text-[11px] font-bold text-zinc-900 shadow-lg"
             >
-              {Math.round(displayEta)} min · {displayDistance.toFixed(1)} km
+              {mapPhase === "ongoing" ? "To destination" : "To pickup"} · {displayEta} min · {displayDistance.toFixed(1)} km
             </motion.div>
           )}
         </motion.div>
@@ -635,13 +639,13 @@ export default function RidePage() {
         transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
         className="hidden lg:flex w-[420px] xl:w-[460px] bg-white border-l border-zinc-100 flex-col overflow-hidden"
       >
-        <div className="bg-zinc-950 px-6 py-5 shrink-o">
+        <div className="bg-zinc-950 px-6 py-5 shrink-0">
           <p className="text-zinc-500 text-[10px] tracking-[0.2em] uppercase font-semibold mb-1">
             Live Tracking
           </p>
           <div className="flex items-center justify-between">
             <h1 className="text-white text-xl font-bold">Your Ride</h1>
-            {isActive && (
+            {isActive && displayEta > 0 && (
               <div className="flex items-center gap-2 bg-white/10 px-3 py-1.5 rounded-full">
                 <Zap size={12} className="text-amber-400" />
                 <span className="text-white text-xs font-semibold">
@@ -659,21 +663,25 @@ export default function RidePage() {
       {/* ══ MOBILE BOTTOM SHEET ══ */}
       <div className="lg:hidden fixed bottom-0 left-0 right-0 z-20 pointer-events-none">
         <motion.div
-          className="bg-white rounded-t-3xl shadow-2xl pointer-events-auto overflow-hidden"
-          animate={{ height: expanded ? "80vh" : PEEK_H }}
-          transition={{ type: "spring", stiffness: 320, damping: 38 }}
+          className="flex h-[80dvh] flex-col rounded-t-3xl bg-white shadow-2xl pointer-events-auto overflow-hidden motion-safe:transition-transform motion-safe:duration-300"
+          style={{ transform: expanded ? "translateY(0)" : "translateY(calc(100% - " + PEEK_H + "px - env(safe-area-inset-bottom)))" }}
         >
-          <div
-            className="shrink-o cursor-pointer select-none"
-            onClick={() => setExpanded((v) => !v)}
-            onPointerDown={(e) => {
-              const startY = e.clientY;
-              const onUp = (ev: PointerEvent) => {
-                if (ev.clientY - startY < -30) setExpanded(true);
-                if (ev.clientY - startY > 30) setExpanded(false);
-                window.removeEventListener("pointerup", onUp);
-              };
-              window.addEventListener("pointerup", onUp);
+          <div role="button" tabIndex={0} aria-expanded={expanded} aria-label="Ride details"
+            className="shrink-0 cursor-pointer select-none touch-none"
+            onKeyDown={e => {
+              if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setExpanded(v => !v); }
+            }}
+            onClick={event => {
+              if (!gesture.current.moved || event.detail === 0) setExpanded(v => !v);
+            }}
+            onPointerDown={event => {
+              gesture.current = {start:event.clientY, moved:false};
+              event.currentTarget.setPointerCapture(event.pointerId);
+            }}
+            onPointerUp={event => {
+              const dy = event.clientY - gesture.current.start;
+              gesture.current.moved = Math.abs(dy) > 30;
+              if (gesture.current.moved) setExpanded(dy < 0);
             }}
           >
             <div className="pt-3 pb-1">
@@ -682,7 +690,7 @@ export default function RidePage() {
             <div className="px-5 py-3 flex items-center justify-between">
               <div className="flex items-center gap-3">
                 <span
-                  className={`w-2.5 h-2.5 rounded-full shrink-o ${cfg.dot}`}
+                  className={`w-2.5 h-2.5 rounded-full shrink-0 ${cfg.dot}`}
                 />
                 <div>
                   <p className="text-sm font-bold text-zinc-900 leading-tight">
@@ -694,7 +702,7 @@ export default function RidePage() {
                 </div>
               </div>
               <div className="flex items-center gap-3">
-                {isActive && (
+                {isActive && displayEta > 0 && (
                   <div className="text-right">
                     <p className="text-2xl font-black text-zinc-900 leading-none">
                       {Math.round(displayEta)}
@@ -715,7 +723,12 @@ export default function RidePage() {
             </div>
             <div className="h-px bg-zinc-100 mx-5" />
           </div>
-          <div className="overflow-y-auto h-full pb-10">
+          {!expanded && showDriver && (
+            <p className="truncate px-5 py-3 text-sm font-semibold text-zinc-800">
+              {[booking.driver?.name, booking.vehicle?.vehicleModel, booking.vehicle?.vehicleNumber ?? booking.vehicle?.number].filter(Boolean).join(" · ")}
+            </p>
+          )}
+          <div inert={!expanded} className={expanded ? "min-h-0 flex-1 overflow-y-auto overscroll-contain pb-[max(32px,env(safe-area-inset-bottom))]" : "invisible"}>
             <PanelContent {...panelProps} />
           </div>
         </motion.div>
@@ -951,7 +964,7 @@ function CompletedScreen({
               {booking.vehicle && (
                 <div className="shrink-0 bg-zinc-800 px-2.5 py-1.5 rounded-lg">
                   <p className="text-zinc-300 text-xs font-black tracking-widest font-mono">
-                    {booking.vehicle.number}
+                    {booking.vehicle.vehicleNumber ?? booking.vehicle.number}
                   </p>
                 </div>
               )}
@@ -1311,12 +1324,10 @@ function FailedScreen({
 function PanelContent({
   booking,
   status,
-  cfg,
   isActive,
   canChat,
   showDriver,
   displayEta,
-  displayDistance,
   chatOpen,
   unreadCount,
   setUnreadCount,
@@ -1324,15 +1335,14 @@ function PanelContent({
   onChatToggle,
   onCancel,
   onRetryPayment,
-  router,
   onShareTrip,
   onTriggerSos,
 }: {
-  booking: BookingDetails; status: BookingStatus; cfg: (typeof STATUS_CONFIG)[BookingStatus];
-  isActive: boolean; canChat: boolean; showDriver: boolean; displayEta: number; displayDistance: number;
+  booking: BookingDetails; status: BookingStatus;
+  isActive: boolean; canChat: boolean; showDriver: boolean; displayEta: number;
   chatOpen: boolean; unreadCount: number; setUnreadCount: React.Dispatch<React.SetStateAction<number>>;
   setRealtimeToast: (t: RealtimeToast & {id:number}) => void; onChatToggle: () => void;
-  onCancel: () => void; onRetryPayment: () => void; router: ReturnType<typeof useRouter>;
+  onCancel: () => void; onRetryPayment: () => void;
   onShareTrip: () => void; onTriggerSos: () => void;
 }) {
   return (
@@ -1402,13 +1412,10 @@ function PanelContent({
             </div>
             <div>
               <p className="text-[10px] text-zinc-400 uppercase tracking-wider font-semibold">
-                ETA
+                {status === "started" ? "Destination" : "Pickup"}
               </p>
               <p className="text-lg font-black text-zinc-900 leading-none mt-0.5">
-                {Math.round(displayEta)}
-                <span className="text-xs font-normal text-zinc-400 ml-0.5">
-                  min
-                </span>
+                {status === "arrived" ? "Arrived" : displayEta > 0 ? displayEta + " min" : "Updating…"}
               </p>
             </div>
           </div>
@@ -1448,10 +1455,10 @@ function PanelContent({
                 <p className="text-white font-bold text-base truncate">
                   {booking.driver?.name || "Your Driver"}
                 </p>
-                <div className="flex items-center gap-1 bg-white/10 px-2 py-1 rounded-full shrink-o">
+                {!!booking.driver?.ratingCount && typeof booking.driver.ratingAverage === "number" && <div className="flex items-center gap-1 bg-white/10 px-2 py-1 rounded-full shrink-0">
                   <Star size={10} className="text-amber-400 fill-amber-400" />
-                  <span className="text-white text-xs font-semibold">4.9</span>
-                </div>
+                  <span className="text-white text-xs font-semibold">{booking.driver.ratingAverage.toFixed(1)}</span>
+                </div>}
               </div>
               {booking.vehicle && (
                 <div className="flex items-center gap-2 mt-1.5 flex-wrap">
@@ -1460,7 +1467,7 @@ function PanelContent({
                   </span>
                   <span className="text-zinc-700 text-xs">•</span>
                   <span className="text-zinc-300 text-xs bg-white/10 px-2 py-0.5 rounded-full font-mono">
-                    {booking.vehicle.number}
+                    {booking.vehicle.vehicleNumber ?? booking.vehicle.number}
                   </span>
                 </div>
               )}
@@ -1607,7 +1614,7 @@ function PanelContent({
             </div>
             <div className="shrink-o bg-zinc-900 px-3 py-1.5 rounded-lg">
               <p className="text-white text-xs font-black tracking-widest font-mono">
-                {booking.vehicle.number}
+                {booking.vehicle.vehicleNumber ?? booking.vehicle.number}
               </p>
             </div>
           </div>

@@ -109,7 +109,7 @@ export function DriverMarker({
   vehicleType?: string;
 }) {
   const etaLabel =
-    etaMinutes > 0 ? `${Math.ceil(etaMinutes)} min` : "Arriving";
+    etaMinutes > 0 ? `${Math.ceil(etaMinutes)} min` : null;
 
   return (
     <div className="relative flex items-center justify-center pointer-events-none">
@@ -119,7 +119,7 @@ export function DriverMarker({
         className="absolute -top-14 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-2xl border border-white/10 bg-zinc-950/90 px-3.5 py-1.5 text-[11px] font-medium tracking-wide text-white shadow-[0_0_20px_rgba(16,185,129,0.15)] backdrop-blur-xl z-50"
       >
         <span className="mr-2 inline-block h-2 w-2 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.8)] animate-pulse align-middle" />
-        {label} <span className="text-zinc-600 mx-1.5">|</span> <span className="text-emerald-400 font-bold">{etaLabel}</span>
+        {label} {etaLabel && <span className="ml-1 text-emerald-400 font-bold">{etaLabel}</span>}
       </motion.div>
 
       <div
