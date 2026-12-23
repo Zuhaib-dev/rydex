@@ -6,7 +6,7 @@ import { redisPub } from "./redis.js";
 import { activeTimers } from "./timers.js";
 import User from "../../models/user.models.js";
 import { logSocketEvent } from "./logger.js";
-import { notifyAdminMapThrottled, notifyPublicAvailabilityThrottled } from "./notifications.js";
+import { notifyAdminMapThrottled, notifyNearby } from "./notifications.js";
 
 
 async function getRedisMetrics() {
@@ -125,7 +125,7 @@ export async function cleanStaleDrivers() {
     const onlinePartners = await User.find({
       role: "partner",
       $or: [{ isOnline: true }, { isPartnerAvailable: true }],
-    }).select("_id").lean();
+    }).select("_id location").lean();
 
     if (!onlinePartners || onlinePartners.length === 0) {
       return;
@@ -151,7 +151,7 @@ export async function cleanStaleDrivers() {
         await redisPub.zrem("driver:locations:active", driverId);
         
         notifyAdminMapThrottled();
-        notifyPublicAvailabilityThrottled("presence-expired");
+        notifyNearby("presence-expired", partner.location?.coordinates);
 
         await logSocketEvent(
           "driver_presence_expired",

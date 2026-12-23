@@ -4,7 +4,7 @@ import { useSearchParams, useRouter } from "next/navigation";
 import { getMapProps, OLA_MAPS_API_KEY } from "@/lib/mapConfig";
 import { sortKashmirResultsFirst, KASHMIR_CENTER_LAT, KASHMIR_CENTER_LNG, KASHMIR_RADIUS_METERS } from "@/lib/kashmirBias";
 import { motion, AnimatePresence } from "framer-motion";
-import { Suspense, useState, useEffect, useMemo, useCallback } from "react";
+import { Suspense, useState, useEffect, useMemo } from "react";
 import dynamic from "next/dynamic";
 import {
   ArrowLeft, MapPin,
@@ -13,7 +13,7 @@ import {
   Compass, CreditCard, Loader2
 } from "lucide-react";
 import VehicleBookingCard from "@/components/VehicleBookingCard";
-import { getSocket } from "@/lib/socket";
+import { useNearbyVehicles } from "@/hooks/useNearbyVehicles";
 import { useSelector } from "react-redux";
 import { RootState } from "@/redux/store";
 
@@ -115,12 +115,7 @@ function SearchContent() {
   const [selectedType, setSelectedType] = useState<VehicleType>(
     parseVehicleType(params.get("vehicle"))
   );
-  const [vehicles, setVehicles] = useState<NearbyVehicle[]>([]);
-  const [nearbyCount, setNearbyCount] = useState(0);
-  const [searchRadiusKm, setSearchRadiusKm] = useState<number | null>(null);
   const [km, setKm] = useState<number | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [refreshingAvailability, setRefreshingAvailability] = useState(false);
   const [lockingFare, setLockingFare] = useState(false);
 
   // Autocomplete suggestions state
@@ -156,81 +151,8 @@ function SearchContent() {
   const hasPickupCoordinates = Number.isFinite(pickupLat) && Number.isFinite(pickupLng) && pickupLat !== 0;
   const hasRouteCoordinates = hasPickupCoordinates && Number.isFinite(dropLat) && Number.isFinite(dropLng) && dropLat !== 0;
 
-  // Nearby vehicles fetcher
-  const fetchNearbyVehicles = useCallback(async (
-    lat: number,
-    lng: number,
-    type: string,
-    options: { silent?: boolean } = {},
-  ) => {
-    if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat === 0) return;
-
-    try {
-      if (options.silent) {
-        setRefreshingAvailability(true);
-      } else {
-        setLoading(true);
-      }
-      const res = await fetch("/api/vehicles/nearby", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ latitude: lat, longitude: lng, vehicleType: type }),
-      });
-      const data = await res.json();
-      if (data.success) {
-        const list = (data.vehicles || []).sort(
-          (a: { distanceMeters?: number }, b: { distanceMeters?: number }) =>
-            (a.distanceMeters ?? 0) - (b.distanceMeters ?? 0),
-        );
-        setVehicles(list);
-        setNearbyCount(data.nearbyCount ?? list.length);
-        setSearchRadiusKm(data.searchRadiusKm ?? null);
-      }
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-      setRefreshingAvailability(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!hasPickupCoordinates) return;
-    fetchNearbyVehicles(pickupLat, pickupLng, selectedType);
-  }, [fetchNearbyVehicles, hasPickupCoordinates, pickupLat, pickupLng, selectedType]);
-
-  useEffect(() => {
-    if (!hasPickupCoordinates) return;
-
-    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
-    const refreshNearby = () => {
-      if (refreshTimer) return;
-      refreshTimer = setTimeout(() => {
-        refreshTimer = null;
-        void fetchNearbyVehicles(pickupLat, pickupLng, selectedType, { silent: true });
-      }, 250);
-    };
-
-    const socket = getSocket();
-    socket.on("driver-availability-updated", refreshNearby);
-    socket.on("connect", refreshNearby);
-
-    const interval = window.setInterval(refreshNearby, 5000);
-    const handleVisibility = () => {
-      if (!document.hidden) refreshNearby();
-    };
-    window.addEventListener("focus", refreshNearby);
-    document.addEventListener("visibilitychange", handleVisibility);
-
-    return () => {
-      if (refreshTimer) window.clearTimeout(refreshTimer);
-      window.clearInterval(interval);
-      window.removeEventListener("focus", refreshNearby);
-      document.removeEventListener("visibilitychange", handleVisibility);
-      socket.off("driver-availability-updated", refreshNearby);
-      socket.off("connect", refreshNearby);
-    };
-  }, [fetchNearbyVehicles, hasPickupCoordinates, pickupLat, pickupLng, selectedType]);
+  const { vehicles, nearbyCount, searchRadiusKm, availabilityError, loading, refreshingAvailability } =
+    useNearbyVehicles<NearbyVehicle>(pickupLat, pickupLng, selectedType, hasPickupCoordinates);
 
   // Autocomplete Geocoding lookup
   const handleQueryChange = async (query: string, inputType: "pickup" | "drop") => {
@@ -277,7 +199,6 @@ function SearchContent() {
       setPickup(item.name);
       setPickupLat(item.lat);
       setPickupLng(item.lng);
-      fetchNearbyVehicles(item.lat, item.lng, selectedType);
     } else {
       setDrop(item.name);
       setDropLat(item.lat);
@@ -293,7 +214,6 @@ function SearchContent() {
       setPickup(address);
       setPickupLat(lat);
       setPickupLng(lng);
-      fetchNearbyVehicles(lat, lng, selectedType);
     } else {
       setDrop(address);
       setDropLat(lat);
@@ -314,7 +234,6 @@ function SearchContent() {
         setPickupLat(latitude);
         setPickupLng(longitude);
         setPickup("Current Coordinates Location");
-        fetchNearbyVehicles(latitude, longitude, selectedType);
 
         if (OLA_MAPS_API_KEY) {
           try {
@@ -609,7 +528,7 @@ function SearchContent() {
                 ? "Live updating"
                 : vehicles.length > 0
                   ? `${nearbyCount} nearby within ${searchRadiusKm ?? "?"} km`
-                  : "No vehicle"}
+                  : availabilityError ? "Retrying…" : "No vehicle"}
             </span>
           </div>
 
@@ -869,7 +788,7 @@ function SearchContent() {
                 </motion.button>
               </div>
             ) : (
-              <div className="p-4 border border-dashed rounded-2xl text-center text-xs text-zinc-400">No vehicles available nearby.</div>
+              <div className="p-4 border border-dashed rounded-2xl text-center text-xs text-zinc-400">{availabilityError ? "Unable to check availability. Retrying…" : "No vehicles available nearby."}</div>
             )}
           </motion.div>
         </div>

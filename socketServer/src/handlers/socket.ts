@@ -8,7 +8,7 @@ import Pass from "../../models/pass.models.js";
 import { PassTokenService } from "../services/passToken.service.js";
 import { redisPub } from "../services/redis.js";
 import { logSocketEvent } from "../services/logger.js";
-import { notifyAdminMapThrottled, notifyPublicAvailabilityThrottled } from "../services/notifications.js";
+import { notifyAdminMapThrottled, nearbyRoom, notifyNearby } from "../services/notifications.js";
 import { incrementCronConnectionCount } from "../services/cron.js";
 
 const activeAudioBroadcasts = new Map<string, { token: string, expires: number }>();
@@ -47,6 +47,8 @@ export interface ClientToServerEvents {
   "chat-read": (data: { rideId: string; sender: "user" | "driver" }) => void;
   "update-location": (data: { latitude: number; longitude: number; accuracy?: number; speedKmh?: number; heading?: number | null; at?: number }) => void;
   "partner-availability": (data: { available: boolean }, ack?: (ok: boolean) => void) => void;
+  "watch-nearby": (point: {latitude: number; longitude: number}) => void;
+  "leave-nearby": () => void;
   "partner-heartbeat": () => void;
   "route-deviation": (data: { bookingId: string; driverId?: string; latitude: number; longitude: number }) => void;
   "join-validator": () => void;
@@ -133,6 +135,23 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
   io.on("connection", (socket: SocketWithUser) => {
     incrementCronConnectionCount();
     if (socket.userId) void socket.join(`user-${socket.userId}`);
+
+    let watching: string | null = null;
+    const stopWatching = () => {
+      if (watching) void socket.leave(watching);
+      watching = null;
+    };
+    socket.on("leave-nearby", stopWatching);
+    socket.on("watch-nearby", point => {
+      if (!socket.authenticated || !point) return;
+      const room = nearbyRoom(point.latitude, point.longitude);
+      if (watching === room) return;
+      stopWatching();
+      if (room) {
+        watching = room;
+        void socket.join(room);
+      }
+    });
 
     socket.on("identity", async (userId: string) => {
       // The ID is only a claim; the signed handshake is the authority.
@@ -397,7 +416,11 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
         });
         io.to("admin-dashboard").emit("admin-driver-location", { ...fix, driverId: driver });
         notifyAdminMapThrottled();
-        if (!ride) notifyPublicAvailabilityThrottled("location");
+        if (!ride) notifyNearby("location", [fix.longitude, fix.latitude]);
+        const prev = result.previous;
+        if (prev && !prev.bookingId && (ride || nearbyRoom(prev.latitude, prev.longitude) !== nearbyRoom(fix.latitude, fix.longitude))) {
+          notifyNearby("location", [prev.longitude, prev.latitude]);
+        }
       } catch {
         console.warn("[tracking] Unable to record driver fix");
       }
@@ -459,7 +482,7 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
         role: "partner",
         partnerStatus: "approved",
         isPartnerBlocked: { $ne: true },
-      }).select("_id").lean();
+      }).select("_id location").lean();
       if (!partner) { if (typeof ack === "function") ack(false); return; }
 
       const isAvailable = Boolean(available);
@@ -479,7 +502,7 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
         }
       );
       if (typeof ack === "function") ack(true);
-      notifyPublicAvailabilityThrottled("availability");
+      notifyNearby("availability", partner.location?.coordinates);
     });
 
     socket.on("disconnect", async () => {

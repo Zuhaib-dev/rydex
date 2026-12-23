@@ -142,6 +142,33 @@ async function createBookingParticipants() {
 }
 
 describe("WebSocket Realtime Integration Tests", () => {
+  it("limits availability refreshes to signed nearby searches, without exposing coordinates", async () => {
+    const { notifyNearby } = await import("../src/services/notifications.js");
+    const user = await User.create({name: "Search", email: "search@example.com", role: "user"});
+    const clients = [authenticatedSocket(String(user._id)), authenticatedSocket(String(user._id)), Client(socketUrl())];
+    const events = clients.map(() => vi.fn());
+    try {
+      await Promise.all(clients.map((client, i) => new Promise<void>(resolve => {
+        client.on("driver-availability-updated", events[i]);
+        client.once("connect", () => {
+          client.emit("watch-nearby", { latitude: 34.001, longitude: 74 });
+          if (i === 1) client.emit("watch-nearby", { latitude: 30, longitude: 72 });
+          resolve();
+        });
+      })));
+      await new Promise(done => setTimeout(done, 100));
+      notifyNearby("location", [73.999, 33.999]);
+      notifyNearby("location", [73.999, 33.999]);
+      await new Promise(done => setTimeout(done, 2800));
+      expect(events[0]).toHaveBeenCalledTimes(1);
+      expect(events[0]).toHaveBeenCalledWith({reason: "location", at: expect.any(Number)});
+      expect(events[1]).not.toHaveBeenCalled();
+      expect(events[2]).not.toHaveBeenCalled();
+    } finally {
+      clients.forEach(client => client.disconnect());
+    }
+  });
+
   it("keeps an explicit offline choice across identity refreshes", async () => {
     const driver = await User.create({name: "Offline", email: "off@example.com",
       role: "partner", partnerStatus: "approved", isOnline: true, isPartnerAvailable: true});

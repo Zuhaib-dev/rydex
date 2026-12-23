@@ -3,7 +3,7 @@ import User from "../../models/user.models.js";
 import { redisPub, redisSub } from "../services/redis.js";
 import { activeTimers } from "../services/timers.js";
 import { logSocketEvent } from "../services/logger.js";
-import { notifyAdminMapThrottled, notifyPublicAvailabilityThrottled } from "../services/notifications.js";
+import { notifyAdminMapThrottled, notifyNearby } from "../services/notifications.js";
 
 export function setupRedisSub(onSocketEmit?: (payload: any) => Promise<void>) {
   redisSub.subscribe("__keyevent@0__:expired", (err: Error | null | undefined) => {
@@ -45,18 +45,17 @@ export function setupRedisSub(onSocketEmit?: (payload: any) => Promise<void>) {
         // Expiry notifications may be queued while a reconnect refreshes the
         // same key. Recheck Redis before applying the stale event to MongoDB.
         if (await redisPub.exists(`presence:driver:${driverId}`)) return;
-        const updateResult = await User.updateOne(
+        const prior = await User.findOneAndUpdate(
           { _id: driverId },
           {
             isOnline: false,
             socketId: null,
             isPartnerAvailable: false,
           }
-        );
-        console.log(`Driver ${driverId} marked offline. Result:`, updateResult);
+        ).select("location").lean();
         await redisPub.zrem("driver:locations:active", driverId);
         notifyAdminMapThrottled();
-        notifyPublicAvailabilityThrottled("presence-expired");
+        notifyNearby("presence-expired", prior?.location?.coordinates);
 
         await logSocketEvent(
           "driver_presence_expired",
