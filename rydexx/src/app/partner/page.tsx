@@ -5,6 +5,7 @@ import { useState } from "react";
 import useSWR from "swr";
 import { useDriverAvailability } from "@/hooks/useDriverAvailability";
 import { useSession } from "next-auth/react";
+import ShiftSummary from "@/components/partner/ShiftSummary";
 import Link from "next/link";
 
 const fetcher = (url: string) => fetch(url).then(res => res.json());
@@ -43,7 +44,7 @@ export default function Overview() {
         <VehicleStatus />
         <HubControl />
       </div>
-      <FinancialLedger />
+      <ShiftSummary />
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <Streak />
         <DailyGoal />
@@ -212,38 +213,6 @@ function HubControl() {
             )}
           </button>
         ))}
-      </div>
-    </Panel>
-  );
-}
-
-/* -------- 4. Ledger -------- */
-function FinancialLedger() {
-  const { data: res } = useSWR("/api/partner/analytics", fetcher);
-  const data = res?.data?.summary;
-
-  return (
-    <Panel code="LEDG / 04" title="Financial Overview" accent="text-acid">
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <div className="hairline p-5 bg-background">
-          <div className="mono text-[10px] tracking-[0.22em] uppercase text-muted-foreground">Gross Earnings</div>
-          <div className="serif text-[52px] font-black leading-none tracking-tighter mt-3">₹{data?.totalEarnings ?? 0}</div>
-          <div className="mono text-[10px] tracking-[0.18em] uppercase text-muted-foreground mt-3">
-            {data?.totalRides ?? 0} total bookings dispatched
-          </div>
-          <div className="tick h-2 mt-4" />
-        </div>
-        <div className="hairline p-5 bg-background">
-          <div className="mono text-[10px] tracking-[0.22em] uppercase text-muted-foreground flex items-center justify-between">
-            Stripe · Net Payout
-            <span className="signal-chip px-1.5 py-0.5 text-[9px]">SETTLED</span>
-          </div>
-          <div className="serif text-[52px] font-black leading-none tracking-tighter mt-3">₹{data?.stripePayouts ?? 0}</div>
-          <div className="mono text-[10px] tracking-[0.18em] uppercase text-muted-foreground mt-3">
-            Transferred straight to bank
-          </div>
-          <div className="tick h-2 mt-4" />
-        </div>
       </div>
     </Panel>
   );
