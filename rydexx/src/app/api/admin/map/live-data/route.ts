@@ -6,6 +6,7 @@ import User from "@/models/user.model";
 import Vehicle from "@/models/vehicle.model";
 import Booking from "@/models/booking.model";
 import SurgeZone from "@/models/surgeZone.model";
+import { MATCH_LOCATION_MAX_AGE_MS } from "@/lib/matching/config";
 import { getRedisClient } from "@/lib/redis";
 
 export async function GET() {
@@ -36,7 +37,7 @@ export async function GET() {
         { isOnline: true },
         { _id: { $in: activeDriverIds } }
       ]
-    }).select("name email mobileNumber location image socketId lastLocationAt isOnline isPartnerAvailable _id activeVehicleId currentVehicleType").lean();
+    }).select("name email mobileNumber location image socketId lastLocationAt isOnline isPartnerAvailable isPartnerBlocked _id activeVehicleId currentVehicleType").lean();
 
     // Fetch only active vehicles for these drivers to know their current vehicleType (car, bike, truck, etc.)
     const activeVehicleIds = drivers
@@ -75,10 +76,23 @@ export async function GET() {
       });
     }
 
-    const driversWithVehicleType = drivers.map(d => ({
-      ...d,
-      vehicleType: vehicleMap.get(d._id.toString()) || d.currentVehicleType || "car" // Default to car if no vehicle found
-    }));
+    // The tower also shows unavailable drivers and can display a fallback
+    // vehicle. Only the assigned, approved vehicle qualifies for matching.
+    const assigned = new Map(activeVehicles.map(v => [String(v._id), v]));
+    const occupied = new Map(activeRides.map(r => [String(r.driver), r.status]));
+    const cutoff = Date.now() - MATCH_LOCATION_MAX_AGE_MS;
+    const driversWithVehicleType = drivers.map(d => {
+      const id = String(d._id);
+      const vehicle = assigned.get(String(d.activeVehicleId));
+      const status = occupied.get(id);
+      const matchStatus = d.isPartnerBlocked ? "Account blocked" :
+        status ? "Assigned ride · " + status.replaceAll("_", " ") :
+        !d.isOnline || d.isPartnerAvailable === false ? "Requests paused" :
+        !d.lastLocationAt || new Date(d.lastLocationAt).getTime() < cutoff ? "Waiting for fresh GPS" :
+        !vehicle || String(vehicle.owner) !== id ? "No approved vehicle selected" :
+        "Eligible for nearby searches · " + vehicle.type;
+      return {...d, matchStatus, vehicleType: vehicleMap.get(id) || d.currentVehicleType || "car"};
+    });
 
     // 3. Fetch active surge zones (with Redis cache fallback, 2-minute TTL)
     const redis = getRedisClient();

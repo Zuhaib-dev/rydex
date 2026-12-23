@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import Map, { Marker, Source, Layer } from "react-map-gl/maplibre";
-import type { Map as MapLibreMap } from "maplibre-gl";
+import type { Map as MapLibreMap, IControl } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import "@mapbox/mapbox-gl-draw/dist/mapbox-gl-draw.css";
 import useSWR from "swr";
@@ -14,9 +14,10 @@ import { motion, AnimatePresence } from "motion/react";
 import { 
   Car, Bike, Truck, Navigation, Save, X, Activity, AlertTriangle, 
   Crosshair, Radio, ShieldAlert, Layers, Clock3, Search, 
-  Compass, Map as MapIcon, Battery, Gauge, Phone, ShieldCheck,
+  Compass, Map as MapIcon, Phone, ShieldCheck,
   ChevronLeft, ChevronRight, CheckCircle2, Lock, RefreshCw
 } from "lucide-react";
+import Link from "next/link";
 import axios from "axios";
 import toast from "react-hot-toast";
 import SmoothAdminMarker from "@/components/map/SmoothAdminMarker";
@@ -32,6 +33,7 @@ interface Driver {
   vehicleType: string;
   lastLocationAt?: string;
   isOnline?: boolean;
+  matchStatus?: string;
 }
 
 interface ActiveRide {
@@ -226,7 +228,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
 
     socket.on("admin-driver-location", handleDriverLocation);
     
-    const handleTelemetryUpdate = (data: any) => {
+    const handleTelemetryUpdate = (data: {type:string;driverId:string;bookingId:string}) => {
       if (data.type === "ROUTE_DEVIATION") {
         toast.error(`🚨 Driver ${data.driverId.slice(-6).toUpperCase()} went 500m off-route!`, { 
           duration: 10000,
@@ -259,7 +261,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
     return () => clearInterval(interval);
   }, [hasSos]);
 
-  const handleMapLoad = useCallback((e: { target: any }) => {
+  const handleMapLoad = useCallback((e: { target: MapLibreMap }) => {
     setMapLoaded(true);
     mapRef.current = e.target;
 
@@ -270,7 +272,8 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
       styles: mapboxDrawTheme,
     });
 
-    e.target.addControl(draw, "top-right");
+    // Mapbox Draw declares its control against mapbox-gl's Map type.
+    e.target.addControl(draw as unknown as IControl, "top-right");
     drawRef.current = draw;
 
     e.target.on("draw.create", (e: DrawEvent) => {
@@ -349,8 +352,9 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
       } else {
         throw new Error(res.data.error || "Failed");
       }
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || err.message || "Failed to dispatch", { id: toastId });
+    } catch (err) {
+      const message = axios.isAxiosError(err) ? err.response?.data?.error : undefined;
+      toast.error(message || (err instanceof Error ? err.message : "Failed to dispatch"), { id: toastId });
       setDispatchTargetRideId(null);
     }
   };
@@ -515,16 +519,6 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
     return activeRides.find(r => String(r.driver) === String(selectedDriverId)) || null;
   }, [selectedDriverId, activeRides]);
 
-  // Generate mock statistics for inspector
-  const simulatedTelemetry = useMemo(() => {
-    if (!selectedDriverId) return null;
-    // Derive numbers deterministically from ID hash
-    const charCodeSum = selectedDriverId.split("").reduce((sum, ch) => sum + ch.charCodeAt(0), 0);
-    const speed = selectedDriverRide ? 35 + (charCodeSum % 25) : 0;
-    const battery = 50 + (charCodeSum % 46);
-    return { speed, battery };
-  }, [selectedDriverId, selectedDriverRide]);
-
   if (!OLA_MAPS_API_KEY) return <div>Ola Maps API Key missing</div>;
 
   return (
@@ -535,13 +529,13 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
     }`}>
       {/* ── BACK NAVIGATION (FULL SCREEN ONLY) ── */}
       {isFullScreen && (
-        <a 
-          href="/?tab=overview" 
+        <Link
+          href="/?tab=overview"
           className="absolute z-50 top-4 right-4 bg-black/90 backdrop-blur text-white px-4 py-2.5 rounded-full text-xs font-black uppercase tracking-wider flex items-center gap-2 hover:bg-black transition-all shadow-xl hover:scale-105"
         >
           <ChevronLeft size={16} />
           Exit Tower
-        </a>
+        </Link>
       )}
 
       {/* ── LEFT PANEL: ASSET DIRECTORY ── */}
@@ -1164,28 +1158,11 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
                 </div>
               </div>
 
-              {/* Live Telematics Mock Stats */}
-              {simulatedTelemetry && (
-                <div className="space-y-3">
-                  <h4 className="text-[10px] font-bold text-gray-400 uppercase tracking-widest">Telemetry Stream</h4>
-                  <div className="grid grid-cols-2 gap-3">
-                    <div className="p-3 bg-gray-50 border border-gray-100 rounded-xl">
-                      <div className="flex items-center gap-1.5 text-[9px] font-bold text-gray-400 uppercase mb-1">
-                        <Gauge size={12} className="text-blue-500" />
-                        <span>Velocity</span>
-                      </div>
-                      <p className="text-sm font-black text-gray-900 font-mono">{simulatedTelemetry.speed} km/h</p>
-                    </div>
-
-                    <div className="p-3 bg-gray-50 border border-gray-100 rounded-xl">
-                      <div className="flex items-center gap-1.5 text-[9px] font-bold text-gray-400 uppercase mb-1">
-                        <Battery size={12} className="text-emerald-500" />
-                        <span>Energy</span>
-                      </div>
-                      <p className="text-sm font-black text-gray-900 font-mono">{simulatedTelemetry.battery}%</p>
-                    </div>
-                  </div>
-
+              <div className="space-y-3">
+                <h4 className="text-[10px] font-bold text-gray-500 uppercase tracking-widest">Customer matching</h4>
+                <p className="rounded-xl border border-gray-100 bg-gray-50 p-3 text-xs font-semibold text-gray-900">
+                  {selectedDriver.matchStatus ?? "Checking availability…"}
+                </p>
                   {/* Camera follow mode toggle */}
                   <label className="flex items-center justify-between p-3 bg-gray-50 border border-gray-100 rounded-xl cursor-pointer">
                     <div className="flex items-center gap-2">
@@ -1199,8 +1176,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
                       className="rounded border-gray-300 accent-black focus:ring-black cursor-pointer"
                     />
                   </label>
-                </div>
-              )}
+              </div>
 
               {/* Active Booking Details */}
               {selectedDriverRide ? (
