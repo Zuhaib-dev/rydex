@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Map, { Marker, Source, Layer, useMap } from "react-map-gl/maplibre";
+import type { Marker as MapMarker } from "maplibre-gl";
 import type { MapRef } from "react-map-gl/maplibre";
 import "maplibre-gl/dist/maplibre-gl.css";
 import {
@@ -51,7 +52,6 @@ type Props = {
     distanceToDrop: number;
     durationToDrop: number;
   }) => void;
-  onPositionUpdate?: (lat: number, lng: number) => void;
   isDriver?: boolean;
   vehicleType?: string;
   driverHeading?: number | null;
@@ -147,11 +147,19 @@ function AnimatedDriverMarker({
 }) {
   const targetLatitude = target[0];
   const targetLongitude = target[1];
-  const [position, setPosition] = useState(target);
-  const [displayBearing, setDisplayBearing] = useState(bearing);
+  const [position] = useState(target);
+  const [displayBearing] = useState(bearing);
+  const marker = useRef<MapMarker | null>(null);
+  const rotation = useRef<HTMLDivElement>(null);
   const positionRef = useRef(position);
   const bearingRef = useRef(bearing);
   const frameRef = useRef<number | null>(null);
+
+  // react-map-gl can reapply its original coordinates on a label rerender.
+  useLayoutEffect(() => {
+    const [lat, lng] = positionRef.current;
+    marker.current?.setLngLat([lng, lat]);
+  });
 
   useEffect(() => {
     if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
@@ -161,8 +169,10 @@ function AnimatedDriverMarker({
     const bearingDelta = ((bearing - fromBearing + 540) % 360) - 180;
     const longitudeDelta = ((targetLongitude - from[1] + 540) % 360) - 180;
 
+    const snap = document.hidden || window.matchMedia("(prefers-reduced-motion: reduce)").matches ||
+      distanceMeters(from, [targetLatitude, targetLongitude]) > 300;
     const tick = (now: number) => {
-      const t = Math.min(1, (now - startedAt) / Math.max(250, durationMs));
+      const t = snap ? 1 : Math.min(1, Math.max(0, now - startedAt) / Math.max(250, durationMs));
       const eased = 1 - (1 - t) ** 2;
       const next: LatLng = [
         from[0] + (targetLatitude - from[0]) * eased,
@@ -171,20 +181,22 @@ function AnimatedDriverMarker({
       const nextBearing = (fromBearing + bearingDelta * eased + 360) % 360;
       positionRef.current = next;
       bearingRef.current = nextBearing;
-      setPosition(next);
-      setDisplayBearing(nextBearing);
+      marker.current?.setLngLat([next[1], next[0]]);
+      if (rotation.current) rotation.current.style.transform = "rotate(" + nextBearing + "deg)";
       if (t < 1) frameRef.current = requestAnimationFrame(tick);
     };
 
-    frameRef.current = requestAnimationFrame(tick);
+    if (snap) tick(startedAt);
+    else frameRef.current = requestAnimationFrame(tick);
     return () => {
       if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
     };
   }, [targetLatitude, targetLongitude, bearing, durationMs]);
 
   return (
-    <Marker longitude={position[1]} latitude={position[0]} anchor="center">
+    <Marker ref={marker} longitude={position[1]} latitude={position[0]} anchor="center">
       <DriverMarker
+        rotationRef={rotation}
         bearing={displayBearing}
         etaMinutes={etaMinutes}
         label={label}
@@ -202,7 +214,6 @@ export default function LiveRideMap({
   smoothDuration = 1000,
   driverSpeedKmh,
   onStats,
-  onPositionUpdate,
   isDriver = false,
   vehicleType = "car",
   driverHeading,
@@ -280,20 +291,6 @@ export default function LiveRideMap({
   }, [isDriver, setVoiceMuted]);
   
   const showNavHUD = showSimControls || (!isSimActive && activeNextTurnStep && status !== "completed" && status !== "searching" && activeLegCoords);
-
-  // Synchronize simulated driver position with the server/socket
-  const lastEmitRef = useRef(0);
-  useEffect(() => {
-    if (isSimActive && simPosition && onPositionUpdate) {
-      const now = Date.now();
-      // Emit update at most once every 2 seconds to prevent overloading DB/Redis
-      if (now - lastEmitRef.current > 2000) {
-        lastEmitRef.current = now;
-        // simPosition is [longitude, latitude]
-        onPositionUpdate(simPosition[1], simPosition[0]);
-      }
-    }
-  }, [simPosition, isSimActive, onPositionUpdate]);
 
   // Dynamic values that switch between live GPS updates and simulator updates
   const displayPosition = useMemo(

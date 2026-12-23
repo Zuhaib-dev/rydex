@@ -96,11 +96,13 @@ export function VehicleGlyph({
 }
 
 export function DriverMarker({
+  rotationRef,
   bearing,
   etaMinutes,
   label = "Driver",
   vehicleType = "car",
 }: {
+  rotationRef?: React.Ref<HTMLDivElement>;
   bearing: number;
   etaMinutes: number;
   label?: string;
@@ -122,6 +124,7 @@ export function DriverMarker({
 
       <div
         className="relative"
+        ref={rotationRef}
         style={{ transform: `rotate(${bearing}deg)` }}
       >
         {/* Glow rings */}
