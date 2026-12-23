@@ -19,7 +19,7 @@ vi.mock("@/lib/redis", () => ({
 }));
 
 let mongoServer: MongoMemoryServer;
-let createLockedBookingQuote: any;
+let createLockedBookingQuote: typeof import("./createBookingQuote").createLockedBookingQuote;
 
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
@@ -66,8 +66,8 @@ describe("createLockedBookingQuote - Distance Sanitization", () => {
       durationSeconds: 600,
       distanceKm: 5,
       durationMinutes: 10,
-      polyline: { type: "LineString", coordinates: [[0, 0], [1, 1]] },
-    } as any);
+      kashmirAdjusted: false, geometry: { type: "LineString", coordinates: [[0, 0], [1, 1]] },
+    });
 
     const result = await createLockedBookingQuote({
       userId: new mongoose.Types.ObjectId().toString(),
@@ -82,6 +82,8 @@ describe("createLockedBookingQuote - Distance Sanitization", () => {
 
     expect(result.success).toBe(true);
     if (result.success) {
+      expect(fetchDrivingRoute).toHaveBeenCalledWith([[34, 74], [34.05, 74.05]], expect.anything());
+      expect(result.snapshot.pickupLocation.coordinates).toEqual([74, 34]);
       expect(result.snapshot.tripDistanceKm).toBe(5);
       expect(result.snapshot.fare).toBe(45); // baseFare (20) + 5 * perKmRate (5) = 45
     }
@@ -106,8 +108,8 @@ describe("createLockedBookingQuote - Distance Sanitization", () => {
       durationSeconds: 30,
       distanceKm: 0.05,
       durationMinutes: 1,
-      polyline: { type: "LineString", coordinates: [[0, 0], [0.0001, 0.0001]] },
-    } as any);
+      kashmirAdjusted: false, geometry: { type: "LineString", coordinates: [[0, 0], [0.0001, 0.0001]] },
+    });
 
     const result = await createLockedBookingQuote({
       userId: new mongoose.Types.ObjectId().toString(),
@@ -146,8 +148,8 @@ describe("createLockedBookingQuote - Distance Sanitization", () => {
       durationSeconds: 7200,
       distanceKm: 105,
       durationMinutes: 120,
-      polyline: { type: "LineString", coordinates: [[0, 0], [1, 1]] },
-    } as any);
+      kashmirAdjusted: false, geometry: { type: "LineString", coordinates: [[0, 0], [1, 1]] },
+    });
 
     const result = await createLockedBookingQuote({
       userId: new mongoose.Types.ObjectId().toString(),
@@ -186,8 +188,8 @@ describe("createLockedBookingQuote - Distance Sanitization", () => {
       durationSeconds: 120,
       distanceKm: 0.3,
       durationMinutes: 2,
-      polyline: { type: "LineString", coordinates: [[0, 0], [0.001, 0.001]] },
-    } as any);
+      kashmirAdjusted: false, geometry: { type: "LineString", coordinates: [[0, 0], [0.001, 0.001]] },
+    });
 
     const result = await createLockedBookingQuote({
       userId: new mongoose.Types.ObjectId().toString(),
@@ -226,8 +228,8 @@ describe("createLockedBookingQuote - Distance Sanitization", () => {
       durationSeconds: 15000,
       distanceKm: 250,
       durationMinutes: 250,
-      polyline: { type: "LineString", coordinates: [[0, 0], [2, 2]] },
-    } as any);
+      kashmirAdjusted: false, geometry: { type: "LineString", coordinates: [[0, 0], [2, 2]] },
+    });
 
     const result = await createLockedBookingQuote({
       userId: new mongoose.Types.ObjectId().toString(),
@@ -266,8 +268,8 @@ describe("createLockedBookingQuote - Distance Sanitization", () => {
       durationSeconds: 90000,
       distanceKm: 1500,
       durationMinutes: 1500,
-      polyline: { type: "LineString", coordinates: [[0, 0], [10, 10]] },
-    } as any);
+      kashmirAdjusted: false, geometry: { type: "LineString", coordinates: [[0, 0], [10, 10]] },
+    });
 
     const result = await createLockedBookingQuote({
       userId: new mongoose.Types.ObjectId().toString(),
@@ -289,7 +291,7 @@ describe("createLockedBookingQuote - Distance Sanitization", () => {
 });
 
 describe("createLockedBookingQuote - Coupon Engine", () => {
-  let vehicle: any;
+  let vehicle: { _id: mongoose.Types.ObjectId };
   const userId = new mongoose.Types.ObjectId().toString();
 
   beforeEach(async () => {
@@ -312,8 +314,8 @@ describe("createLockedBookingQuote - Coupon Engine", () => {
       durationSeconds: 600,
       distanceKm: 5,
       durationMinutes: 10,
-      polyline: { type: "LineString", coordinates: [[0, 0], [1, 1]] },
-    } as any);
+      kashmirAdjusted: false, geometry: { type: "LineString", coordinates: [[0, 0], [1, 1]] },
+    });
   });
 
   it("should apply flat coupon successfully", async () => {

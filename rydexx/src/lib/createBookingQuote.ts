@@ -53,7 +53,7 @@ export async function createLockedBookingQuote(input: CreateQuoteInput) {
       const redis = getRedisClient();
       const cached = await redis.get(`vehicle:cache:${id}`);
       if (cached) return JSON.parse(cached);
-    } catch (e) {}
+    } catch {}
     
     const v = await Vehicle.findById(id).select("baseFare perKmRate type status isActive owner").lean();
     if (v) {
@@ -61,7 +61,7 @@ export async function createLockedBookingQuote(input: CreateQuoteInput) {
         const redis = getRedisClient();
         // Cache for 1 hour since vehicle base details rarely change
         await redis.set(`vehicle:cache:${id}`, JSON.stringify(v), "EX", 3600);
-      } catch (e) {}
+      } catch {}
     }
     return v;
   };
@@ -70,7 +70,7 @@ export async function createLockedBookingQuote(input: CreateQuoteInput) {
   const [vehicle, route, surgeMultiplier] = await Promise.all([
     getCachedVehicle(input.vehicleId),
     fetchDrivingRoute(
-      [pickupCoordinates, dropCoordinates],
+      [[input.pickupLat, input.pickupLng], [input.dropLat, input.dropLng]],
       { signal: controller.signal }
     ).catch(() => null),
     getSurgeMultiplier(input.pickupLat, input.pickupLng),
@@ -124,7 +124,7 @@ export async function createLockedBookingQuote(input: CreateQuoteInput) {
     const coupon = await Coupon.findOne({ code: normalizedCode }).lean();
     if (coupon && coupon.isActive && new Date(coupon.expiryDate) >= new Date()) {
       const hasUsed = coupon.usedByUsers.some(
-        (id: any) => id.toString() === input.userId
+        (id: unknown) => String(id) === input.userId
       );
       const underLimit = coupon.usageLimit === undefined || coupon.usedCount < coupon.usageLimit;
       const minAmountMet = !coupon.minBookingAmount || surgedFareValue >= coupon.minBookingAmount;
