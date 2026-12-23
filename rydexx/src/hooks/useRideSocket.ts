@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { usableFix, markerDuration, type Point } from "@/lib/gps";
 import { getSocket } from "@/lib/socket";
 import type { LatLng } from "@/lib/mapboxRouting";
 
@@ -13,6 +14,7 @@ export type RideSocketStatus =
 type UseRideSocketOptions = {
   bookingId: string | undefined;
   enabled?: boolean;
+  initialDriverAt?: string;
   initialDriverLocation?: LatLng | null;
 };
 
@@ -20,23 +22,27 @@ type UseRideSocketOptions = {
 export function useRideSocket({
   bookingId,
   enabled = true,
-  initialDriverLocation,
+  initialDriverLocation, initialDriverAt,
 }: UseRideSocketOptions) {
-  const [latestLocation, setLatestLocation] = useState<{
+  const [latestLocation, setLatestLocation] = useState<Point & {
     bookingId: string;
     position: LatLng;
-    at: number;
+    sequence?: number;
+    duration: number;
     speedKmh?: number;
     heading?: number;
   } | null>(null);
   const currentLocation = latestLocation?.bookingId === bookingId ? latestLocation : null;
-  const driverPosition = currentLocation?.position ?? initialDriverLocation ?? null;
-  const [connectionStatus, setConnectionStatus] =
-    useState<RideSocketStatus>("connecting");
-  const lastLocationAt = currentLocation?.at ?? null;
-  const driverSpeedKmh = currentLocation?.speedKmh ?? 0;
-  const driverHeading = currentLocation?.heading ?? null;
-  const [now, setNow] = useState(0);
+  const [connectionStatus, setConnectionStatus] = useState<RideSocketStatus>("connecting");
+  const [now, setNow] = useState(Date.now);
+  const seedAt = Date.parse(initialDriverAt ?? "");
+  const seed = initialDriverLocation && usableFix({
+    latitude: initialDriverLocation[0], longitude: initialDriverLocation[1], at: seedAt,
+  }, null, now) ? initialDriverLocation : null;
+  const useSeed = seed && seedAt > (currentLocation?.at ?? 0);
+  const lastLocationAt = useSeed ? seedAt : currentLocation?.at ?? null;
+  const fresh = enabled && lastLocationAt !== null && now - lastLocationAt < 20000;
+  const driverPosition = fresh ? (useSeed ? seed : currentLocation?.position ?? null) : null;
 
   useEffect(() => {
     if (!bookingId || !enabled) return;
@@ -49,40 +55,22 @@ export function useRideSocket({
     const handleDisconnect = () => setConnectionStatus("disconnected");
     const handleReconnect = () => setConnectionStatus("reconnecting");
 
-    const handleDriverLocation = (data: {
-      bookingId?: string;
-      latitude?: number;
-      longitude?: number;
-      speedKmh?: number;
-      heading?: number | null;
-      at?: number;
+    const handleDriverLocation = (data: Point & {
+      bookingId: string; sequence?: number; speedKmh?: number; heading?: number;
     }) => {
-      if (data.bookingId && String(data.bookingId) !== String(bookingId)) return;
-      if (
-        Number.isFinite(data.latitude) &&
-        Number.isFinite(data.longitude) &&
-        Math.abs(data.latitude!) <= 90 &&
-        Math.abs(data.longitude!) <= 180
-      ) {
-        const heading = typeof data.heading === "number" && Number.isFinite(data.heading)
-          ? ((data.heading % 360) + 360) % 360
-          : undefined;
-        setLatestLocation((previous) => {
-          const previousForBooking = previous?.bookingId === bookingId ? previous : null;
-          const speedKmh = typeof data.speedKmh === "number" && Number.isFinite(data.speedKmh)
-            ? Math.max(0, Math.min(160, data.speedKmh))
-            : previousForBooking?.speedKmh;
-          return {
-            bookingId,
-            position: [data.latitude!, data.longitude!],
-            at: typeof data.at === "number" ? data.at : Date.now(),
-            ...(speedKmh !== undefined ? { speedKmh } : {}),
-            ...(heading !== undefined ? { heading } : previousForBooking?.heading !== undefined
-              ? { heading: previousForBooking.heading }
-              : {}),
-          };
-        });
-      }
+      if (data?.bookingId !== bookingId) return;
+      const received = Date.now();
+      setLatestLocation(previous => {
+        const prev = previous?.bookingId === bookingId ? previous : null;
+        if (!usableFix(data, prev, received) || (prev?.sequence != null &&
+            data.sequence != null && data.sequence <= prev.sequence)) return previous;
+        return {
+          ...data, bookingId, position: [data.latitude, data.longitude],
+          duration: prev ? markerDuration(data.at - prev.at) : 1000,
+          speedKmh: Number.isFinite(data.speedKmh) ? Math.max(0, Math.min(160, data.speedKmh!)) : 0,
+          heading: Number.isFinite(data.heading) ? data.heading : prev?.heading,
+        };
+      });
     };
 
     if (socket.connected) {
@@ -91,32 +79,34 @@ export function useRideSocket({
 
     socket.on("connect", handleConnect);
     socket.on("disconnect", handleDisconnect);
-    socket.on("reconnect_attempt", handleReconnect);
+    socket.io.on("reconnect_attempt", handleReconnect);
     socket.on("connect_error", handleReconnect);
     socket.on("driver-location", handleDriverLocation);
 
     return () => {
       socket.off("connect", handleConnect);
       socket.off("disconnect", handleDisconnect);
-      socket.off("reconnect_attempt", handleReconnect);
+      socket.io.off("reconnect_attempt", handleReconnect);
       socket.off("connect_error", handleReconnect);
       socket.off("driver-location", handleDriverLocation);
     };
   }, [bookingId, enabled]);
 
   useEffect(() => {
-    const interval = setInterval(() => setNow(Date.now()), 5000);
+    if (!enabled) return;
+    const interval = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(interval);
-  }, []);
+  }, [enabled]);
 
-  const isLive = connectionStatus === "connected" && lastLocationAt !== null && now - lastLocationAt < 20_000;
+  const isLive = connectionStatus === "connected" && fresh && !useSeed;
 
   return {
     driverPosition,
     connectionStatus,
     lastLocationAt,
-    driverSpeedKmh: isLive ? driverSpeedKmh : 0,
-    driverHeading,
+    driverSpeedKmh: isLive ? currentLocation?.speedKmh ?? 0 : 0,
+    driverHeading: isLive ? currentLocation?.heading ?? null : null,
+    smoothDuration: currentLocation?.duration ?? 1000,
     isLive,
   };
 }

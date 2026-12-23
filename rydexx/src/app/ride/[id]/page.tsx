@@ -19,7 +19,7 @@ import {
   Download,
 } from "lucide-react";
 import { useParams, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import RideChat from "@/components/RideChat";
 import { useRideSocket } from "@/hooks/useRideSocket";
@@ -57,11 +57,14 @@ type BookingStatus =
 
 type PaymentStatus = "pending" | "paid" | "cash" | "failed" | "pass";
 
+type GatewayWindow = Window & { Razorpay?: new(options: object) => {open(): void} };
 interface BookingDetails {
+  createdAt?: string;
   _id: string;
   driver?: {
     _id: string;
     name: string;
+    lastLocationAt?: string;
     location?: {
       type: string;
       coordinates: [number, number];
@@ -236,8 +239,8 @@ export default function RidePage() {
       if (!res.ok) throw new Error(data.message || "Failed to trigger SOS");
       showToast("🚨 SOS Emergency Alert Activated!");
       fetchBooking();
-    } catch (err: any) {
-      alert(err.message || "Failed to trigger SOS");
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Failed to trigger SOS");
     }
   };
 
@@ -281,7 +284,7 @@ export default function RidePage() {
   const loadRazorpayScript = () => {
     return new Promise((resolve) => {
       if (typeof window === "undefined") return resolve(false);
-      if ((window as any).Razorpay) return resolve(true);
+      if ((window as GatewayWindow).Razorpay) return resolve(true);
       const script = document.createElement("script");
       script.src = "https://checkout.razorpay.com/v1/checkout.js";
       script.onload = () => resolve(true);
@@ -312,7 +315,7 @@ export default function RidePage() {
         name: "RYDEX",
         description: "Ride Payment",
         order_id: orderData.orderId,
-        handler: async function (response: any) {
+        handler: async function (response: Record<string, string>) {
           const verify = await fetch("/api/payment/verify", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -327,7 +330,7 @@ export default function RidePage() {
           }
         },
       };
-      const paymentObject = new (window as any).Razorpay(options);
+      const paymentObject = new (window as GatewayWindow).Razorpay!(options);
       paymentObject.open();
     } catch (err) {
       console.error(err);
@@ -353,13 +356,14 @@ export default function RidePage() {
     }
   }, [booking?._id, booking?.paymentStatus, booking?.status, router]);
 
-  const driverInitialLoc = booking?.driver?.location?.coordinates
+  const driverInitialLoc = useMemo(() => booking?.driver?.location?.coordinates
     ? ([booking.driver.location.coordinates[1], booking.driver.location.coordinates[0]] as [number, number])
-    : null;
+    : null, [booking?.driver?.location]);
 
-  const { driverPosition: driverPos, connectionStatus, isLive, driverSpeedKmh, driverHeading } = useRideSocket({
+  const { driverPosition: driverPos, connectionStatus, isLive, driverSpeedKmh, driverHeading, smoothDuration, lastLocationAt } = useRideSocket({
     bookingId: id as string | undefined,
-    enabled: Boolean(id && booking),
+    enabled: Boolean(id && booking && ["confirmed", "arriving", "arrived", "started"].includes(booking.status)),
+    initialDriverAt: booking?.driver?.lastLocationAt,
     initialDriverLocation: driverInitialLoc,
   });
 
@@ -544,7 +548,7 @@ export default function RidePage() {
             pickupLocation={pickupPos!}
             dropLocation={dropPos!}
             status={mapPhase}
-            smoothDuration={1000}
+            smoothDuration={smoothDuration}
             driverSpeedKmh={driverSpeedKmh}
             driverHeading={driverHeading}
             vehicleType={booking.vehicleType}
@@ -607,7 +611,7 @@ export default function RidePage() {
                 }`}
               >
                 {isLive ? <Wifi size={12} /> : <WifiOff size={12} />}
-                {isLive ? "Live GPS" : connectionStatus === "reconnecting" ? "Reconnecting" : "Syncing"}
+                {isLive ? "Live GPS" : connectionStatus === "reconnecting" ? "Reconnecting" : connectionStatus === "disconnected" ? "Disconnected" : lastLocationAt && !driverPos ? "GPS delayed" : "Syncing"}
               </div>
             )}
           </div>
@@ -760,7 +764,7 @@ function CompletedScreen({
   router,
 }: {
   booking: BookingDetails;
-  router: any;
+  router: ReturnType<typeof useRouter>;
 }) {
   const [selectedRating, setSelectedRating] = useState(0);
   const [hoveredRating, setHoveredRating] = useState(0);
@@ -804,8 +808,8 @@ function CompletedScreen({
         throw new Error(data.message || "Failed to submit review");
       }
       setSubmitted(true);
-    } catch (err: any) {
-      setError(err.message || "Something went wrong");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Something went wrong");
     } finally {
       setLoading(false);
     }
@@ -843,7 +847,7 @@ function CompletedScreen({
             Trip Complete
           </p>
           <h1 className="text-white text-3xl font-black text-center mb-1">
-            You've Arrived!
+            You&apos;ve Arrived!
           </h1>
           <p className="text-zinc-500 text-sm text-center mb-8">
             Thank you for riding with us.
@@ -1097,7 +1101,7 @@ function CompletedScreen({
                     Feedback Submitted!
                   </p>
                   <p className="text-zinc-500 text-[11px] text-center max-w-xs">
-                    Your rating and selected tags have been applied to the driver's profile.
+                    Your rating and selected tags have been applied to the driver&apos;s profile.
                   </p>
                 </motion.div>
               )}
@@ -1115,7 +1119,7 @@ function CompletedScreen({
                     Feedback Submitted!
                   </p>
                   <p className="text-zinc-500 text-[11px] text-center max-w-xs mb-4">
-                    Your rating and selected tags have been applied to the driver's profile.
+                    Your rating and selected tags have been applied to the driver&apos;s profile.
                   </p>
                 </motion.div>
               )}
@@ -1146,8 +1150,8 @@ function CompletedScreen({
               <p className="text-xs text-gray-500 font-mono mt-1">RECEIPT #{booking._id?.toString().slice(-8).toUpperCase()}</p>
             </div>
             <div className="text-right">
-              <p className="text-sm font-bold text-gray-800">{new Date((booking as any).createdAt || Date.now()).toLocaleDateString()}</p>
-              <p className="text-xs text-gray-500">{new Date((booking as any).createdAt || Date.now()).toLocaleTimeString()}</p>
+              <p className="text-sm font-bold text-gray-800">{new Date(booking.createdAt || Date.now()).toLocaleDateString()}</p>
+              <p className="text-xs text-gray-500">{new Date(booking.createdAt || Date.now()).toLocaleTimeString()}</p>
             </div>
           </div>
 
@@ -1211,8 +1215,8 @@ function FailedScreen({
 }: {
   booking: BookingDetails;
   status: BookingStatus;
-  cfg: any;
-  router: any;
+  cfg: (typeof STATUS_CONFIG)[BookingStatus];
+  router: ReturnType<typeof useRouter>;
 }) {
   const isExpired = status === "expired";
 
@@ -1323,7 +1327,14 @@ function PanelContent({
   router,
   onShareTrip,
   onTriggerSos,
-}: any) {
+}: {
+  booking: BookingDetails; status: BookingStatus; cfg: (typeof STATUS_CONFIG)[BookingStatus];
+  isActive: boolean; canChat: boolean; showDriver: boolean; displayEta: number; displayDistance: number;
+  chatOpen: boolean; unreadCount: number; setUnreadCount: React.Dispatch<React.SetStateAction<number>>;
+  setRealtimeToast: (t: RealtimeToast & {id:number}) => void; onChatToggle: () => void;
+  onCancel: () => void; onRetryPayment: () => void; router: ReturnType<typeof useRouter>;
+  onShareTrip: () => void; onTriggerSos: () => void;
+}) {
   return (
     <motion.div
       initial="hidden"
