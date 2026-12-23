@@ -26,8 +26,10 @@ it.each(["driver", "user", "quoteId"] as const)("atomically protects %s under co
   expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
   expect(results.find(result => result.status === "rejected")).toMatchObject({ reason: { code: 11000 } });
   await Booking.updateOne({ [field]: first[field] }, { status: "completed" });
-  if (field === "quoteId") await expect(Booking.create(second)).rejects.toMatchObject({ code: 11000 });
-  else await expect(Booking.create(second)).resolves.toBeTruthy();
+  // Either insert can win. Retrying the winner would collide with its permanent quote index.
+  const rejected = results[0].status === "rejected" ? first : second;
+  if (field === "quoteId") await expect(Booking.create(rejected)).rejects.toMatchObject({ code: 11000 });
+  else await expect(Booking.create(rejected)).resolves.toBeTruthy();
 });
 
 it("allows multiple reservations while enforcing one active trip", async () => {
