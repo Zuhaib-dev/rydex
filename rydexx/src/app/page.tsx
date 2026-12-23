@@ -1,6 +1,5 @@
 import AdminDashboard from "@/components/AdminDashboard";
 
-import GeoUpdater from "@/components/GeoUpdater";
 import FaceLiftLanding from "@/components/landing/FaceLiftLanding";
 import { auth } from "@/lib/auth";
 import connectDb from "@/lib/db";
@@ -21,11 +20,9 @@ export default async function Home() {
     redirect("/partner");
   }
 
-  const shouldTrackLocation = false; // We only track location in the new partner layout now.
 
   return (
     <div className="w-full min-h-screen bg-[#fafafa]">
-      {shouldTrackLocation && <GeoUpdater userId={session?.user?.id} />}
 
       {user?.role === "admin" ? (
         <>

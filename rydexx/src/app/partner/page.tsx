@@ -3,6 +3,7 @@
 import { motion } from "framer-motion";
 import { useState } from "react";
 import useSWR from "swr";
+import { useDriverAvailability } from "@/hooks/useDriverAvailability";
 import { useSession } from "next-auth/react";
 import Link from "next/link";
 
@@ -25,9 +26,20 @@ import {
 
 
 export default function Overview() {
+  const { data } = useSession();
+  const { online, toggle } = useDriverAvailability(data?.user?.id);
   return (
     <div className="space-y-6">
       <OperatorHeader />
+      <div className="flex items-center justify-between gap-4 border border-foreground/20 bg-card px-5 py-4">
+        <div>
+          <h2 className="font-semibold">{online ? "Accepting requests" : "Offline"}</h2>
+          <p className="text-sm text-muted-foreground">{online ? "Keep location access on to receive offers." : "Location sharing for new offers is paused."}</p>
+        </div>
+        <button type="button" aria-pressed={online} onClick={toggle} className="shrink-0 bg-foreground px-4 py-3 text-sm font-semibold text-background">
+          {online ? "Go offline" : "Go online"}
+        </button>
+      </div>
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         <VehicleStatus />
         <HubControl />
@@ -113,7 +125,7 @@ function OperatorHeader() {
       <div className="brick mono text-[10px] tracking-[0.22em] uppercase px-4 py-1.5 flex items-center justify-between">
         <span className="flex items-center gap-2">
           <CircleDot className="h-3 w-3 text-signal animate-blink" />
-          Live Partner · Session 24H
+          Partner dashboard
         </span>
         <span>SXR · 34.08°N</span>
       </div>
@@ -151,7 +163,7 @@ function VehicleStatus() {
   const { data: res } = useSWR("/api/vehicles", fetcher);
   const vehicles = res?.vehicles || [];
   const activeId = res?.activeVehicleId;
-  const activeVehicle = vehicles.find((v: any) => v._id === activeId) || vehicles[0];
+  const activeVehicle = vehicles.find((v: { _id: string }) => v._id === activeId) || vehicles[0];
 
   return (
     <Panel code="VEH / 02" title="Active Vehicle" className="lg:col-span-1">

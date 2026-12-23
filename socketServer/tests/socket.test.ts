@@ -142,6 +142,20 @@ async function createBookingParticipants() {
 }
 
 describe("WebSocket Realtime Integration Tests", () => {
+  it("keeps an explicit offline choice across identity refreshes", async () => {
+    const driver = await User.create({name: "Offline", email: "off@example.com",
+      role: "partner", partnerStatus: "approved", isOnline: true, isPartnerAvailable: true});
+    const client = authenticatedSocket(String(driver._id));
+    try {
+      expect(await client.timeout(2500).emitWithAck("partner-availability", {available: false})).toBe(true);
+      client.emit("identity", String(driver._id));
+      await new Promise(done => setTimeout(done, 150));
+      expect(await User.findById(driver._id)).toMatchObject({isOnline: false, isPartnerAvailable: false});
+    } finally {
+      client.disconnect();
+    }
+  });
+
   it("should update driver socketId and status on identity event", () => {
     return new Promise<void>(async (resolve, reject) => {
       try {
@@ -162,6 +176,7 @@ describe("WebSocket Realtime Integration Tests", () => {
         clientSocket.on("connect", () => {
           // Emit identity event to link socket to user
           clientSocket.emit("identity", testUser._id.toString());
+          clientSocket.emit("partner-availability", { available: true });
 
           // Verify status was updated in database
           setTimeout(async () => {
@@ -337,8 +352,7 @@ describe("WebSocket Realtime Integration Tests", () => {
         tempClientSocket = authenticatedSocket(testDriver._id.toString());
         tempClientSocket.on("connect", () => {
           tempClientSocket.emit("identity", testDriver._id.toString());
-
-          setTimeout(() => {
+          tempClientSocket.emit("partner-availability", { available: true }, () => {
             spy.mockClear();
             // Send 12 rapid updates
             for (let i = 0; i < 12; i++) {
@@ -364,7 +378,7 @@ describe("WebSocket Realtime Integration Tests", () => {
                 reject(err);
               }
             }, 400);
-          }, 100);
+          });
         });
       } catch (err) {
         reject(err);

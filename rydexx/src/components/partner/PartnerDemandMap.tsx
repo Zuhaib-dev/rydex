@@ -1,12 +1,10 @@
 "use client";
 
 import { useEffect, useState, useRef, useMemo } from "react";
-import Map, { Marker, Source, Layer } from "react-map-gl/maplibre";
+import Map, { type MapRef, Marker, Source, Layer } from "react-map-gl/maplibre";
 import "maplibre-gl/dist/maplibre-gl.css";
 import useSWR from "swr";
 import axios from "axios";
-import { useSession } from "next-auth/react";
-import { getSocket } from "@/lib/socket";
 import { motion, AnimatePresence } from "motion/react";
 import { Zap, Compass, MapPin, CheckCircle, Navigation, Play, RefreshCw, X } from "lucide-react";
 import toast from "react-hot-toast";
@@ -16,9 +14,6 @@ import { getMapProps } from "@/lib/mapConfig";
 const fetcher = (url: string) => fetch(url).then((res) => res.json());
 
 export default function PartnerDemandMap() {
-  const { data: session } = useSession();
-  const userId = session?.user?.id;
-
   const [mapLoaded, setMapLoaded] = useState(false);
   const [driverPos, setDriverPos] = useState<[number, number] | null>(null); // [lng, lat]
   const [isSimulating, setIsSimulating] = useState(false);
@@ -27,10 +22,8 @@ export default function PartnerDemandMap() {
   const [guidanceAccepted, setGuidanceAccepted] = useState(false);
   const [hasArrived, setHasArrived] = useState(false);
   
-  const mapRef = useRef<any>(null);
+  const mapRef = useRef<MapRef>(null);
   const animationRef = useRef<number | null>(null);
-  const socketRef = useRef<any>(null);
-
   // Fetch hotspots and customized recommendation
   const { data: demandData, mutate: refreshDemand, error } = useSWR(
     "/api/partner/demand",
@@ -65,32 +58,9 @@ export default function PartnerDemandMap() {
     }
   }, [rawPosition, isSimulating]);
 
-  // Set driver initial position when API loads as a quick fallback before GPS resolves
-  useEffect(() => {
-    if (recommendation && !driverPos && !isSimulating && !hasArrived) {
-      // API returns recommendation coordinates or fallbacks. We can locate driver near center of Srinagar
-      // driverPos must be [lng, lat]
-      // Let's seed driver location ~1.5km away from recommended target if not already online
-      const target = recommendation.recommendedLocation; // [lng, lat]
-      if (target) {
-        // Driver position is offset slightly if not set in DB
-        const startLng = target[0] - 0.015;
-        const startLat = target[1] - 0.01;
-        setDriverPos([startLng, startLat]);
-      }
-    }
-  }, [recommendation, driverPos, isSimulating, hasArrived]);
-
-  // Connect socket
-  useEffect(() => {
-    if (userId) {
-      socketRef.current = getSocket();
-      socketRef.current.emit("identity", userId);
-    }
-    return () => {
-      if (animationRef.current) cancelAnimationFrame(animationRef.current);
-    };
-  }, [userId]);
+  useEffect(() => () => {
+    if (animationRef.current) cancelAnimationFrame(animationRef.current);
+  }, []);
 
   // Map representation of Heatmap GeoJSON
   const heatmapGeoJSON: GeoJSON.FeatureCollection<GeoJSON.Point> = useMemo(() => {
@@ -147,8 +117,8 @@ export default function PartnerDemandMap() {
       } else {
         throw new Error(res.data?.error || "Failed");
       }
-    } catch (err: any) {
-      toast.error(err.response?.data?.error || "Failed to log recommendation index", { id: toastId });
+    } catch (err) {
+      toast.error((axios.isAxiosError(err) && err.response?.data?.error) || "Failed to log recommendation index", { id: toastId });
     }
   };
 
@@ -177,23 +147,7 @@ export default function PartnerDemandMap() {
         setIsSimulating(false);
         setHasArrived(true);
 
-        // Notify socket of exact arrival coordinate
-        socketRef.current?.emit("update-location", {
-          userId,
-          latitude: destLat,
-          longitude: destLng,
-        });
-
-        // Update recommendation status to followed in backend
-        axios.put(`/api/partner/recommendations/${activeRecommendationId}`, {
-          status: "followed",
-        }).then(() => {
-          toast.success(`Arrived at ${recommendation.recommendedPlaceName}! Guidance index updated.`);
-          void refreshDemand();
-        }).catch(err => {
-          console.error("Arrival logging failed:", err);
-        });
-
+        toast.success("Simulation complete");
         if (animationRef.current) {
           cancelAnimationFrame(animationRef.current);
           animationRef.current = null;
@@ -207,13 +161,6 @@ export default function PartnerDemandMap() {
       const currentLat = startLat + (destLat - startLat) * ratio;
 
       setDriverPos([currentLng, currentLat]);
-
-      // Emit coordinate updates via socket for live Admin tracking
-      socketRef.current?.emit("update-location", {
-        userId,
-        latitude: currentLat,
-        longitude: currentLng,
-      });
 
       // Camera follow
       if (mapRef.current) {

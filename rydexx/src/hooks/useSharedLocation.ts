@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 
+import { gpsPoint, usableFix } from "@/lib/gps";
+
 type Listener = (pos: GeolocationPosition) => void;
 type ErrorListener = (err: GeolocationPositionError) => void;
 
@@ -13,6 +15,7 @@ const listeners: Listener[] = [];
 const errorListeners: ErrorListener[] = [];
 
 function publishPosition(pos: GeolocationPosition) {
+  if (!listeners.length || !usableFix(gpsPoint(pos), lastKnownPosition && gpsPoint(lastKnownPosition), Date.now())) return;
   lastKnownPosition = pos;
   lastPositionAt = Date.now();
   listeners.forEach((listener) => listener(pos));
@@ -85,7 +88,7 @@ function bearingDegrees(a: GeolocationPosition, b: GeolocationPosition) {
   return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
 }
 
-export function useSharedLocation() {
+export function useSharedLocation(enabled = true) {
   const [position, setPosition] = useState<GeolocationPosition | null>(lastKnownPosition);
   const [error, setError] = useState<GeolocationPositionError | null>(null);
   const [speedKmh, setSpeedKmh] = useState(0);
@@ -94,8 +97,10 @@ export function useSharedLocation() {
   const speedRef = useRef(0);
 
   useEffect(() => {
+    if (!enabled) return;
     const unsubscribe = subscribeToLocation(
       (next) => {
+        setError(null);
         setPosition(next);
 
         const previous = previousPositionRef.current;
@@ -140,7 +145,7 @@ export function useSharedLocation() {
       setError,
     );
     return () => unsubscribe();
-  }, []);
+  }, [enabled]);
 
-  return { position, error, speedKmh, headingDegrees: headingDegreesValue };
+  return { position: enabled ? position : null, error, speedKmh, headingDegrees: headingDegreesValue };
 }

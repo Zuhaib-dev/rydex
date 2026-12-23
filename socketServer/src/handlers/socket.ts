@@ -12,7 +12,7 @@ import { notifyAdminMapThrottled, notifyPublicAvailabilityThrottled } from "../s
 import { incrementCronConnectionCount } from "../services/cron.js";
 
 const activeAudioBroadcasts = new Map<string, { token: string, expires: number }>();
-const LIVE_LOCATION_MAX_AGE_MS = 45_000;
+
 
 
 // Declare typed interfaces for Socket events
@@ -46,7 +46,7 @@ export interface ClientToServerEvents {
   "chat-typing": (data: { rideId: string; sender: "user" | "driver"; isTyping: boolean }) => void;
   "chat-read": (data: { rideId: string; sender: "user" | "driver" }) => void;
   "update-location": (data: { latitude: number; longitude: number; accuracy?: number; speedKmh?: number; heading?: number | null; at?: number }) => void;
-  "partner-availability": (data: { available: boolean }) => void;
+  "partner-availability": (data: { available: boolean }, ack?: (ok: boolean) => void) => void;
   "partner-heartbeat": () => void;
   "route-deviation": (data: { bookingId: string; driverId?: string; latitude: number; longitude: number }) => void;
   "join-validator": () => void;
@@ -159,28 +159,8 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
       }
 
       if (user.role === "partner") {
-        // Set driver presence in Redis (60s TTL for lag resilience)
-        await redisPub.set(`presence:driver:${userId}`, "online", "EX", 60);
-
-        updateFields.isPartnerAvailable = true;
-
-        const hasCoordinates = user.location?.coordinates && user.location.coordinates.length === 2;
-        const locationAge = user.lastLocationAt ? now.getTime() - new Date(user.lastLocationAt).getTime() : Infinity;
-        if (hasCoordinates && locationAge >= 0 && locationAge <= LIVE_LOCATION_MAX_AGE_MS) {
-          const [longitude, latitude] = user.location.coordinates;
-          // Seed driver location in GeoSet immediately so they are instantly discoverable
-          await redisPub.geoadd("driver:locations:active", longitude, latitude, userId);
-
-          // Notify admin map of the driver location immediately
-          io.to("admin-dashboard").emit("admin-driver-location", {
-            driverId: String(user._id),
-            latitude,
-            longitude,
-            at: now.getTime(),
-          });
-          notifyAdminMapThrottled();
-          notifyPublicAvailabilityThrottled("location");
-        }
+        // Connection identity alone must never reverse an explicit offline choice.
+        delete updateFields.isOnline;
       }
 
       await User.updateOne({ _id: userId }, updateFields);
@@ -470,7 +450,7 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
       io.to(`booking-${data.rideId}`).emit("chat-read", { ...data, sender });
     });
 
-    socket.on("partner-availability", async (payload) => {
+    socket.on("partner-availability", async (payload, ack) => {
       if (!socket.userId || typeof payload?.available !== "boolean") return;
       const { available } = payload;
 
@@ -480,7 +460,7 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
         partnerStatus: "approved",
         isPartnerBlocked: { $ne: true },
       }).select("_id").lean();
-      if (!partner) return;
+      if (!partner) { if (typeof ack === "function") ack(false); return; }
 
       const isAvailable = Boolean(available);
 
@@ -498,6 +478,7 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
           isOnline: isAvailable,
         }
       );
+      if (typeof ack === "function") ack(true);
       notifyPublicAvailabilityThrottled("availability");
     });
 

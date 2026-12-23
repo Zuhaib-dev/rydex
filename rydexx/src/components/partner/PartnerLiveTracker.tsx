@@ -6,7 +6,9 @@ import toast from "react-hot-toast";
 import { mutate } from "swr";
 import { triggerHapticFeedback, playNotificationSound } from "@/lib/chatEffects";
 import { getSocket } from "@/lib/socket";
-import { PARTNER_GEO_PUSH_INTERVAL_MS } from "@/lib/matching/config";
+import { usePathname } from "next/navigation";
+import { cadence, gpsPoint, separation, usableFix, type Point } from "@/lib/gps";
+import { useDriverAvailability } from "@/hooks/useDriverAvailability";
 import { useSharedLocation } from "@/hooks/useSharedLocation";
 
 /**
@@ -15,23 +17,44 @@ import { useSharedLocation } from "@/hooks/useSharedLocation";
  */
 export default function PartnerLiveTracker() {
   const { data: session, status } = useSession();
-  const lastLocationSentAtRef = useRef(0);
-  const lastLocationTimestampRef = useRef(0);
-  const { position, error } = useSharedLocation();
+  const driverId = status === "authenticated" && session.user.role === "partner" ? session.user.id : undefined;
+  const { online } = useDriverAvailability(driverId);
+  const active = usePathname() === "/partner/active-ride";
+  const { position, error, speedKmh, headingDegrees } = useSharedLocation(Boolean(driverId && (online || active)));
+  const latest = useRef({ position, speedKmh, headingDegrees });
+  const send = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    latest.current = { position, speedKmh, headingDegrees };
+    send.current?.();
+  }, [position, speedKmh, headingDegrees]);
 
   useEffect(() => {
-    if (status !== "authenticated" || !session?.user?.id) return;
-
+    if (!driverId) return;
     const socket = getSocket();
-    const userId = session.user.id;
-
-    const identify = () => {
-      socket.emit("identity", userId);
-      socket.emit("partner-availability", { available: true });
-      socket.emit("partner-heartbeat");
+    let sent: Point | null = null;
+    let ready = false;
+    let disposed = false;
+    const publish = () => {
+      const { position, speedKmh, headingDegrees } = latest.current;
+      if (!ready || !socket.connected || !position || (!active && !online)) return;
+      const fix = gpsPoint(position);
+      if (!usableFix(fix, sent, Date.now())) return;
+      if (sent && fix.at - sent.at < cadence(active, speedKmh, separation(sent, fix))) return;
+      socket.volatile.emit("update-location", { ...fix, speedKmh, heading: headingDegrees });
+      sent = fix;
     };
-
-    identify();
+    send.current = publish;
+    const identify = () => {
+      ready = false;
+      sent = null;
+      socket.emit("identity", driverId);
+      socket.timeout(5000).emit("partner-availability", { available: online }, (err: Error | null, approved: boolean) => {
+        if (disposed || err || !approved) return;
+        ready = true;
+        publish();
+      });
+    };
+    if (socket.connected) identify();
     socket.on("connect", identify);
 
     const handleAdminAction = (data: { action: string }) => {
@@ -65,45 +88,20 @@ export default function PartnerLiveTracker() {
     socket.on("new-booking", handleNewBooking);
 
     const heartbeat = setInterval(() => {
-      if (socket.connected) socket.emit("partner-heartbeat");
+      if (!socket.connected) return;
+      if (!ready) identify();
+      else if (online) socket.emit("partner-heartbeat");
     }, 15_000);
 
     return () => {
+      disposed = true;
+      send.current = null;
       clearInterval(heartbeat);
       socket.off("connect", identify);
       socket.off("admin-action", handleAdminAction);
       socket.off("new-booking", handleNewBooking);
     };
-  }, [session?.user?.id, status]);
-
-  useEffect(() => {
-    if (status !== "authenticated" || !session?.user?.id || !position) return;
-
-    const fixTimestamp = position.timestamp || Date.now();
-    const fixAgeMs = Date.now() - fixTimestamp;
-    if (
-      fixTimestamp <= lastLocationTimestampRef.current ||
-      fixAgeMs < -5_000 ||
-      fixAgeMs > 20_000 ||
-      Date.now() - lastLocationSentAtRef.current < PARTNER_GEO_PUSH_INTERVAL_MS
-    ) {
-      return;
-    }
-
-    const socket = getSocket();
-    if (!socket.connected) return;
-
-    socket.emit("update-location", {
-      latitude: position.coords.latitude,
-      longitude: position.coords.longitude,
-      accuracy: position.coords.accuracy,
-      speedKmh: typeof position.coords.speed === "number" ? position.coords.speed * 3.6 : undefined,
-      heading: position.coords.heading,
-      at: fixTimestamp,
-    });
-    lastLocationTimestampRef.current = fixTimestamp;
-    lastLocationSentAtRef.current = Date.now();
-  }, [position, session?.user?.id, status]);
+  }, [driverId, active, online]);
 
   useEffect(() => {
     if (error && error.code !== error.POSITION_UNAVAILABLE) {

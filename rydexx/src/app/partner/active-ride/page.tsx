@@ -24,7 +24,7 @@ import { useBookingRealtime } from "@/hooks/useBookingRealtime";
 import type { RealtimeToast } from "@/hooks/useBookingRealtime";
 import RideToasts from "@/components/ride/RideToasts";
 import { checkRouteDeviation } from "@/lib/routeDeviation";
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { IUser } from "@/models/user.model";
 import { IVehicle } from "@/models/vehicle.model";
@@ -53,6 +53,7 @@ export type PaymentMethod = "cash" | "online" | "wallet" | "pass";
 
 export interface IBooking {
   _id: string;
+  passengers?: number; notes?: string; scheduledAt?: string;
   user: IUser;
   driver: IUser;
   vehicle: IVehicle;
@@ -173,7 +174,7 @@ const PEEK_H = 220;
 export default function DriverRidePage() {
   const [booking, setBooking] = useState<IBooking | null>(null);
   const [fetchDone, setFetchDone] = useState(false);
-  const [driverPos, setDriverPos] = useState<[number, number] | null>(null);
+  const [mockPosition, setDriverPos] = useState<[number, number] | null>(null);
   const [pickupPos, setPickupPos] = useState<[number, number] | null>(null);
   const [dropPos, setDropPos] = useState<[number, number] | null>(null);
   const [etaToPickup, setEtaToPickup] = useState(0);
@@ -245,12 +246,6 @@ export default function DriverRidePage() {
               data.dropLocation.coordinates[0],
             ]);
           }
-          if (data.driver?.location?.coordinates) {
-            setDriverPos([
-              data.driver.location.coordinates[1],
-              data.driver.location.coordinates[0],
-            ]);
-          }
           if (data.status === "started") {
             setOtpVerified(true);
             setOtpMode(false);
@@ -275,14 +270,14 @@ export default function DriverRidePage() {
   /* ── WAKE LOCK to keep screen awake ── */
   useEffect(() => {
     if (typeof window === "undefined" || !("wakeLock" in navigator)) return;
-    let wakeLock: any = null;
+    let wakeLock: WakeLockSentinel | null = null;
 
     const requestWakeLock = async () => {
       try {
-        wakeLock = await (navigator as any).wakeLock.request("screen");
+        wakeLock = await navigator.wakeLock.request("screen");
         console.log("Wake Lock active.");
-      } catch (err: any) {
-        console.warn(`Wake Lock failed: ${err.message}`);
+      } catch (err) {
+        console.warn(`Wake Lock failed: ${String(err)}`);
       }
     };
 
@@ -309,77 +304,25 @@ export default function DriverRidePage() {
 
   /* ── GPS — only for active rides, uses shared location to avoid throttling ── */
   const { position: rawPosition, speedKmh, headingDegrees } = useSharedLocation();
-  const latestGpsRef = useRef({
-    position: rawPosition,
-    speedKmh,
-    headingDegrees,
-  });
-
+  const [now, setNow] = useState(0);
+  const lastDeviation = useRef(0);
   useEffect(() => {
-    latestGpsRef.current = { position: rawPosition, speedKmh, headingDegrees };
-  }, [rawPosition, speedKmh, headingDegrees]);
-
-  const sendLatestLocation = () => {
-    const currentBooking = bookingRef.current;
-    const { position, speedKmh: currentSpeed, headingDegrees: currentHeading } = latestGpsRef.current;
-    if (!currentBooking?._id || TERMINAL.includes(currentBooking.status) || !position) return;
-
-    const socket = getSocket();
-    if (!socket.connected) return;
-    socket.emit("driver-location-update", {
-      bookingId: currentBooking._id,
-      latitude: position.coords.latitude,
-      longitude: position.coords.longitude,
-      status: currentBooking.status,
-      speedKmh: currentSpeed,
-      heading: currentHeading,
-      accuracy: position.coords.accuracy,
-      at: position.timestamp || Date.now(),
-    });
-  };
-
+    const timer = setInterval(() => setNow(Date.now()), 2000);
+    return () => clearInterval(timer);
+  }, []);
+  const fresh = rawPosition && now - rawPosition.timestamp < 20000;
+  const driverPos = useMemo(() => mockPosition ?? (rawPosition && fresh
+    ? [rawPosition.coords.latitude, rawPosition.coords.longitude] as [number, number] : null), [mockPosition, fresh, rawPosition]);
   useEffect(() => {
     const b = bookingRef.current;
-    if (!b?._id || TERMINAL.includes(b.status)) return;
-    if (!rawPosition) return;
-
-    const socket = getSocket();
-    const lat = rawPosition.coords.latitude;
-    const lng = rawPosition.coords.longitude;
-
-    if (b.status === "started" && b.routePolyline) {
-      const deviated = checkRouteDeviation([lat, lng], b.routePolyline, 500);
-      if (deviated) {
-        socket.emit("route-deviation", {
-          bookingId: b._id,
-          driverId: b.driver?._id,
-          latitude: lat,
-          longitude: lng,
-        });
-      }
-
+    if (!rawPosition || b?.status !== "started" || !b.routePolyline) return;
+    const { latitude, longitude } = rawPosition.coords;
+    if (Date.now() - lastDeviation.current > 20000 &&
+        checkRouteDeviation([latitude, longitude], b.routePolyline, 500)) {
+      getSocket().volatile.emit("route-deviation", {bookingId: b._id, driverId: b.driver?._id, latitude, longitude});
+      lastDeviation.current = Date.now();
     }
-
-    setDriverPos([lat, lng]);
-    const locationUpdate = {
-      bookingId: b._id,
-      latitude: lat,
-      longitude: lng,
-      status: b.status,
-      speedKmh,
-      heading: headingDegrees,
-      accuracy: rawPosition.coords.accuracy,
-      at: rawPosition.timestamp || Date.now(),
-    };
-    const emitLocation = () => {
-      if (socket.connected) socket.emit("driver-location-update", locationUpdate);
-    };
-    emitLocation();
-    socket.on("connect", emitLocation);
-    return () => {
-      socket.off("connect", emitLocation);
-    };
-  }, [rawPosition, speedKmh, headingDegrees, booking?._id, booking?.status]);
+  }, [rawPosition, booking?._id, booking?.status]);
 
   useBookingRealtime<IBooking>({
     bookingId: booking?._id,
@@ -389,7 +332,7 @@ export default function DriverRidePage() {
     onToast: (t) => setRealtimeToast({ ...t, id: Date.now() }),
     onReconnect: () => {
       fetchActiveBooking(true);
-      sendLatestLocation();
+
     },
     onStatusChange: (nextStatus) => {
       if (nextStatus === "started") {
@@ -403,22 +346,6 @@ export default function DriverRidePage() {
       }
     },
   });
-
-  /* ── SOCKET location relay (partner GPS) ── */
-  useEffect(() => {
-    if (!booking?._id) return;
-    if (TERMINAL.includes(booking.status)) return;
-    const socket = getSocket();
-    const handleDriverLocation = (d: { bookingId?: string; latitude?: number; longitude?: number }) => {
-      if (d.bookingId && String(d.bookingId) !== String(booking._id)) return;
-      if (typeof d.latitude !== "number" || typeof d.longitude !== "number") return;
-      setDriverPos([d.latitude, d.longitude]);
-    };
-    socket.on("driver-location", handleDriverLocation);
-    return () => {
-      socket.off("driver-location", handleDriverLocation);
-    };
-  }, [booking?._id, booking?.status]);
 
   useEffect(() => {
     if (realtimeToast) {
@@ -530,14 +457,6 @@ export default function DriverRidePage() {
         const mockLng = targetPos[1] + 0.0012;
         setDriverPos([mockLat, mockLng]);
 
-        const socket = getSocket();
-        socket.emit("driver-location-update", {
-          bookingId: booking._id,
-          latitude: mockLat,
-          longitude: mockLng,
-          status: booking.status,
-        });
-
         setRealtimeToast({
           message: booking.status === "started" ? "GPS mocked near dropoff!" : "GPS mocked near pickup!",
           type: "success",
@@ -589,7 +508,7 @@ export default function DriverRidePage() {
             No Active Ride
           </h1>
           <p className="text-zinc-500 text-sm mb-8 max-w-xs">
-            You don't have any active booking right now. Go online to start
+            You don&apos;t have any active booking right now. Go online to start
             receiving ride requests.
           </p>
           <motion.button
@@ -705,19 +624,8 @@ export default function DriverRidePage() {
             setDistanceToDrop(distanceToDrop);
             setEtaToDrop(durationToDrop);
           }}
-          onPositionUpdate={(lat, lng) => {
-            const b = bookingRef.current;
-            if (!b?._id) return;
-            setDriverPos([lat, lng]);
-            const socket = getSocket();
-            socket.emit("driver-location-update", {
-              bookingId: b._id,
-              latitude: lat,
-              longitude: lng,
-              status: b.status,
-            });
-          }}
         />
+        {!driverPos && <span role="status" className="absolute top-24 left-4 rounded-xl bg-white px-3 py-2 text-xs shadow">Waiting for GPS</span>}
         {/* Mock GPS button — development only, stripped from production build */}
         {process.env.NODE_ENV !== "production" && handleMockGPS && (
           <button
@@ -870,7 +778,7 @@ function ActionBar({
   sendDropOtp,
   sendingPickupOtp,
   sendingDropOtp,
-}: any) {
+}: React.ComponentProps<typeof import("./ActionBar").ActionBar>) {
   const canVerifyPickup = ["confirmed", "arriving", "arrived"].includes(status);
   if (![...["confirmed", "arriving", "arrived"], "started"].includes(status)) return null;
 
@@ -898,7 +806,7 @@ function ActionBar({
               </span>
             ) : (
               <>
-                <MapPin size={16} /> I've Arrived at Pickup{" "}
+                <MapPin size={16} /> I&apos;ve Arrived at Pickup{" "}
                 <ArrowRight size={15} className="ml-1" />
               </>
             )}
@@ -1113,7 +1021,13 @@ function PanelContent({
   setUnreadCount,
   setRealtimeToast,
   onChatToggle,
-}: any) {
+}: {
+  booking: IBooking; status: BookingStatus; isActive: boolean; canChat: boolean;
+  displayEta: number; chatOpen: boolean; unreadCount: number;
+  setUnreadCount: React.Dispatch<React.SetStateAction<number>>;
+  setRealtimeToast: (t: RealtimeToast & {id:number}) => void;
+  onChatToggle: () => void;
+}) {
   return (
     <div className="flex flex-col pt-5 pb-4 gap-3">
       {/* ETA + FARE */}
@@ -1169,7 +1083,7 @@ function PanelContent({
             <div className="flex-1 min-w-0">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-white font-bold text-base truncate">
-                  {(booking.user as any)?.name || "Customer"}
+                  {booking.user?.name || "Customer"}
                 </p>
                 <div className="flex items-center gap-1 bg-white/10 px-2 py-1 rounded-full shrink-o">
                   <IndianRupee size={10} className="text-amber-400" />
@@ -1234,7 +1148,7 @@ function PanelContent({
             <RideChat
               currentRole="driver"
               rideId={booking._id}
-              userName={(booking?.user as any)?.name}
+              userName={booking?.user?.name}
               chatOpen={chatOpen}
               onNewMessage={(msg) => {
                 if (!chatOpen) {
@@ -1263,13 +1177,13 @@ function PanelContent({
                 Your Vehicle
               </p>
               <p className="text-sm font-bold text-zinc-900 truncate">
-                {(booking.vehicle as any).vehicleModel}
+                {booking.vehicle.vehicleModel}
               </p>
             </div>
-            {(booking.vehicle as any).number && (
+            {booking.vehicle.vehicleNumber && (
               <div className="shrink-o bg-zinc-900 px-3 py-1.5 rounded-lg">
                 <p className="text-white text-xs font-black tracking-widest font-mono">
-                  {(booking.vehicle as any).number}
+                  {booking.vehicle.vehicleNumber}
                 </p>
               </div>
             )}
@@ -1333,7 +1247,7 @@ function PanelContent({
             {booking.notes && (
               <div className="text-xs border-t border-zinc-200/40 pt-2.5">
                 <span className="text-[10px] font-black uppercase text-zinc-400 block mb-1">Driver Instructions:</span>
-                <p className="text-zinc-800 font-medium italic">"{booking.notes}"</p>
+                <p className="text-zinc-800 font-medium italic">&quot;{booking.notes}&quot;</p>
               </div>
             )}
           </div>
@@ -1386,8 +1300,8 @@ function CompletedScreen({ booking }: { booking: IBooking }) {
       setTimeout(() => {
         window.location.href = "/";
       }, 2000);
-    } catch (err: any) {
-      setError(err.message || "Something went wrong");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Something went wrong");
     } finally {
       setLoading(false);
     }
@@ -1457,7 +1371,7 @@ function CompletedScreen({ booking }: { booking: IBooking }) {
                   Customer
                 </p>
                 <p className="text-white text-sm font-bold">
-                  {(booking.user as any)?.name || "Customer"}
+                  {booking.user?.name || "Customer"}
                 </p>
               </div>
             </div>
@@ -1496,7 +1410,7 @@ function CompletedScreen({ booking }: { booking: IBooking }) {
           {/* Rate Passenger Card */}
           <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 mb-4">
             <p className="text-zinc-400 text-sm font-semibold text-center mb-3">
-              How was passenger {(booking.user as any)?.name || "Customer"}?
+              How was passenger {booking.user?.name || "Customer"}?
             </p>
 
             {/* Stars Selector */}
@@ -1685,7 +1599,7 @@ function FailedScreen({
                 Customer
               </p>
               <p className="text-white text-sm font-bold">
-                {(booking.user as any)?.name || "Customer"}
+                {booking.user?.name || "Customer"}
               </p>
             </div>
           </div>
