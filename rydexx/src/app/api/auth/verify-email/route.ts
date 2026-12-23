@@ -17,17 +17,15 @@ export async function POST(req: NextRequest) {
 
     await connectDb();
     const { email, otp } = await req.json();
-    requestEmail = email || "unknown";
-    console.log("[verify-email] received:", { email, otp: otp ? "[EXISTS]" : "[MISSING]" });
-
-    if (!email || !otp) {
+    if (typeof email !== "string" || !email || typeof otp !== "string" || !/^\d{6}$/.test(otp)) {
       return NextResponse.json(
         { message: "Please provide email and otp" },
         { status: 400 }
       );
     }
 
-    const user = await User.findOne({ email });
+    requestEmail = email;
+    const user = await User.findOne({ email: email.toLowerCase() }).select("+otp +otpExpiryAt +otpAttempts");
     if (!user) {
       return NextResponse.json(
         { message: "User not found" },
@@ -162,11 +160,11 @@ export async function POST(req: NextRequest) {
       { status: 200 }
     );
 
-  } catch (error: any) {
+  } catch (error) {
     console.error("[verify-email] error:", error);
     await logSystemEvent({
       action: "email_verification_error",
-      details: `Internal error during email verification for ${requestEmail}: ${error.message || error}`,
+      details: `Internal error during email verification for ${requestEmail}`,
       severity: "error",
       category: "auth",
       actor: requestEmail,

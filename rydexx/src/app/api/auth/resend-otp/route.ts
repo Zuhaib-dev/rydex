@@ -1,14 +1,13 @@
+import { randomInt } from "node:crypto";
 import connectDb from "@/lib/db";
 import { sendMail } from "@/lib/sendMail";
 import User from "@/models/user.model";
 import bcrypt from "bcryptjs";
 import { getOtpEmailTemplate } from "@/lib/emailTemplate";
-import { logSystemEvent } from "@/lib/auditLogger";
 import { rateLimit } from "@/lib/rateLimit";
 import { NextRequest, NextResponse } from "next/server";
 
 export async function POST(req: NextRequest) {
-  let targetEmail = "unknown";
   try {
     const ip = req.headers.get("x-forwarded-for") || "unknown-ip";
     const { success } = await rateLimit(`resend-otp:${ip}`, 3, 10 * 60); // 3 requests per 10 minutes
@@ -36,7 +35,7 @@ export async function POST(req: NextRequest) {
     }
 
     await connectDb();
-    const user = await User.findOne({ email });
+    const user = await User.findOne({ email }).select("+otp +otpExpiryAt +otpAttempts");
 
     if (!user) {
       return NextResponse.json(
@@ -66,7 +65,7 @@ export async function POST(req: NextRequest) {
     }
 
     // Generate new OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const otp = randomInt(100000, 1000000).toString();
     const otpExpiryAt = new Date(Date.now() + 10 * 60 * 1000);
     const hashedOtp = await bcrypt.hash(otp, 10);
 
@@ -89,7 +88,7 @@ export async function POST(req: NextRequest) {
       { status: 200 }
     );
 
-  } catch (error: any) {
+  } catch (error) {
     console.error("Resend OTP error:", error);
     return NextResponse.json(
       { message: "An error occurred while resending OTP. Please try again." },

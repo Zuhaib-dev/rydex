@@ -39,7 +39,7 @@ export interface IUser extends Document {
   isPartnerAvailable?: boolean;
   isPartnerBlocked?: boolean;
   activeVehicleId?: mongoose.Types.ObjectId;
-  activeVehicle?: any;
+  activeVehicle?: unknown;
   vehicleLastActivatedAt?: Date;
   lastLocationAt?: Date;
   lastLocationUpdate?: Date;
@@ -80,6 +80,7 @@ const userSchema = new mongoose.Schema<IUser>(
       unique: true,
     },
     password: {
+      select: false,
       type: String,
     },
     role:{
@@ -88,6 +89,7 @@ const userSchema = new mongoose.Schema<IUser>(
       enum:['user','partner','admin']
     },
     fcmTokens: {
+      select: false,
       type: [String],
       default: [],
     },
@@ -96,14 +98,17 @@ const userSchema = new mongoose.Schema<IUser>(
       default:false
     },
     otp:{
+      select: false,
       type:String,
       
     },
     otpExpiryAt:{
+      select: false,
       type:Date,
       
     },
     otpAttempts:{
+      select: false,
       type:Number,
       default:0
     },
@@ -227,6 +232,7 @@ const userSchema = new mongoose.Schema<IUser>(
       default: 0,
     },
     activeSessions: {
+      select: false,
       type: [{
         sessionId: { type: String, required: true },
         userAgent: { type: String, required: true },

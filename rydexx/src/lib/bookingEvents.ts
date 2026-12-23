@@ -1,5 +1,7 @@
 import { bookingView } from "./bookingPrivacy";
 import connectDb from "./db";
+import "@/models/user.model";
+import "@/models/vehicle.model";
 import Booking from "@/models/booking.model";
 import { notifyAdminDashboard } from "./adminEvents";
 import {
@@ -127,7 +129,7 @@ async function dispatchBookingEvent(
   return data;
 }
 
-/** Push a full booking snapshot + optional patch to user, driver, and booking room. */
+/** Deliver role-specific snapshots through authenticated personal rooms. */
 export async function emitBookingUpdated(
   bookingInput: BookingDoc,
   patch: Partial<BookingClientPayload> = {},

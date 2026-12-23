@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import connectDb from "@/lib/db";
 import { sendMail } from "@/lib/sendMail";
 import User from "@/models/user.model";
@@ -39,7 +40,7 @@ export async function POST(req: NextRequest) {
         { status: 400 },
       );
     }
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const otp = randomInt(100000, 1000000).toString();
     const otpExpiryAt = new Date(Date.now() + 10 * 60 * 1000);
     const hashedOtp = await bcrypt.hash(otp, 10);
 
@@ -89,12 +90,12 @@ export async function POST(req: NextRequest) {
     };
 
     return NextResponse.json({ message: "Registration successful", user: userResponse }, { status: 201 });
-  } catch (error: any) {
+  } catch (error) {
     console.error("Registration error:", error);
     
     await logSystemEvent({
       action: "user_signup_failed",
-      details: `Signup attempt failed for email: ${requestEmail}. Error: ${error.message || error}`,
+      details: `Signup attempt failed for email: ${requestEmail}.`,
       severity: "error",
       category: "auth",
       actor: requestEmail,
@@ -104,9 +105,9 @@ export async function POST(req: NextRequest) {
     // like the email body (OTP) if the mailer fails.
     let errorMessage = "An error occurred during registration. Please try again.";
     
-    if (error.name === "ValidationError") {
+    if (error instanceof Error && error.name === "ValidationError") {
       errorMessage = "Validation error. Please check your inputs.";
-    } else if (error.code === 11000) {
+    } else if (error && typeof error === "object" && "code" in error && error.code === 11000) {
       errorMessage = "Email already registered.";
     }
 
