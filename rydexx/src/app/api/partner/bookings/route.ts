@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
 import connectDb from "@/lib/db";
+import { bookingView } from "@/lib/bookingPrivacy";
+import "@/models/user.model";
+import "@/models/vehicle.model";
 import Booking from "@/models/booking.model";
 import { auth } from "@/lib/auth";
 
@@ -40,7 +43,7 @@ export async function GET(req: Request) {
     .lean();
 
   return NextResponse.json({
-    bookings,
+    bookings: bookings.map(ride => bookingView(ride, false)),
     pagination: {
       total,
       page,

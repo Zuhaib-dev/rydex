@@ -27,7 +27,7 @@ type NearbyVehicle = {
   _id: string;
   type: VehicleType;
   vehicleModel: string;
-  vehicleNumber: string;
+  vehicleNumber?: string;
   etaMinutes?: number;
   imageUrl?: string;
   baseFare?: number;

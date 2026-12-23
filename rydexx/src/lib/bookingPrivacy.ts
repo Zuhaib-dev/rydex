@@ -24,6 +24,7 @@ export function bookingView(data: Record<string, unknown>, rider: boolean) {
     delete view.driverMobileNumber;
     delete view.userMobileNumber;
     delete view.driver;
+    delete view.user;
     delete view.vehicle;
   }
   delete view.attemptedDrivers;

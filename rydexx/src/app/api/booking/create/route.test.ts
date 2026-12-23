@@ -13,6 +13,7 @@ import { POST as cash } from "../[id]/confirm-payment/route";
 import { POST as start } from "../[id]/start/route";
 import { POST as complete } from "../[id]/complete/route";
 import { GET as details } from "../[id]/route";
+import { GET as history } from "../../user/bookings/route";
 import { GET as active } from "../../partner/bookings/active/route";
 import { rideOtp } from "@/lib/rideOtp";
 import { emitToSocketServer } from "@/lib/socketServer";
@@ -63,6 +64,9 @@ it("books once, accepts, selects cash and completes both OTP legs with private r
   expect(booking.status).toBe("requested");
   expect((await second.json()).booking._id).toBe(booking._id);
   expect(vi.mocked(emitToSocketServer).mock.calls.filter(([e]) => e.event === "new-booking")).toHaveLength(1);
+  const pending = (await (await history(request())).json()).bookings[0];
+  expect(pending).not.toHaveProperty("driverMobileNumber");
+  expect(pending).not.toHaveProperty("driver");
   const context = { params: Promise.resolve({ id: booking._id }) };
   expect((await accept(request(), context)).ok).toBe(false);
   caller = String(driver);

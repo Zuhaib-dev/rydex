@@ -13,7 +13,8 @@ interface VehicleProps {
     _id: string;
     type: "bike" | "auto" | "car" | "loading" | "truck";
     vehicleModel: string;
-    vehicleNumber: string;
+    vehicleNumber?: string;
+    etaMinutes?: number;
     imageUrl?: string;
     baseFare?: number;
     perKmRate?: number;
@@ -101,14 +102,14 @@ export default function VehicleBookingCard({
         />
 
         {/* Vehicle image */}
-        <motion.img
+        {imageUrl ? <motion.img
           src={getOptimizedImageUrl(imageUrl, 400) || "https://images.unsplash.com/photo-1549924231-f129b911e442?w=400&q=80"}
           alt={vehicleModel}
           className="relative z-10 h-32 w-full object-contain"
           style={{ filter: "drop-shadow(0 8px 24px rgba(0,0,0,0.14))" }}
           whileHover={{ scale: 1.06, filter: "drop-shadow(0 12px 32px rgba(0,0,0,0.22))" }}
           transition={{ duration: 0.35 }}
-        />
+        /> : <Icon size={72} strokeWidth={1.25} className="text-zinc-800" />}
 
         {/* Type pill — bottom right */}
         <div className="absolute bottom-3 right-3 z-20 flex items-center gap-1.5 bg-zinc-900 text-white text-[10px] font-bold uppercase tracking-wider px-2.5 py-1.5 rounded-full">
@@ -116,11 +117,10 @@ export default function VehicleBookingCard({
           {label}
         </div>
 
-        {/* Rating pill — bottom left */}
-        <div className="absolute bottom-3 left-3 z-20 flex items-center gap-1 bg-white border border-zinc-200 text-zinc-700 text-[10px] font-bold px-2.5 py-1.5 rounded-full shadow-sm">
+        {ownerObj && <div className="absolute bottom-3 left-3 z-20 flex items-center gap-1 bg-white border border-zinc-200 text-zinc-700 text-[10px] font-bold px-2.5 py-1.5 rounded-full shadow-sm">
           <Star size={9} className="fill-amber-400 text-amber-400" />
           {ratingDisplay}
-        </div>
+        </div>}
       </div>
 
       {/* THIN DIVIDER */}
@@ -137,7 +137,7 @@ export default function VehicleBookingCard({
             </h3>
             <div className="mt-1.5 inline-flex items-center bg-zinc-100 px-2.5 py-1 rounded-lg border border-zinc-200">
               <span className="text-zinc-500 text-xs font-black tracking-[0.2em] font-mono uppercase">
-                {vehicleNumber}
+                {vehicleNumber || (vehicle.etaMinutes ? `Pickup in ~${vehicle.etaMinutes} min` : "Assigned after booking")}
               </span>
             </div>
           </div>
@@ -171,9 +171,9 @@ export default function VehicleBookingCard({
         {ownerObj?.praiseTags && Object.keys(ownerObj.praiseTags).length > 0 && (
           <div className="flex flex-wrap gap-1.5">
             {Object.entries(ownerObj.praiseTags)
-              .sort((a: any, b: any) => b[1] - a[1])
+              .sort((a, b) => b[1] - a[1])
               .slice(0, 3)
-              .map(([tag, count]: any) => (
+              .map(([tag, count]) => (
                 <span key={tag} className="bg-zinc-100/80 text-zinc-600 text-[10px] font-bold px-2.5 py-1 rounded-lg border border-zinc-200/50">
                   👍 {tag} ({count})
                 </span>
