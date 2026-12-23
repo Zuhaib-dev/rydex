@@ -1,5 +1,7 @@
 import { io, Socket } from "socket.io-client"
 
+import { installRecovery } from "./socketRecovery"
+
 let socket:Socket|null=null
 const SOCKET_SERVER =
   process.env.NEXT_PUBLIC_SOCKET_SERVER || "https://rydex-nurn.onrender.com";
@@ -8,9 +10,11 @@ export const getSocket=()=>{
 if(!socket){
     socket=io(SOCKET_SERVER.replace(/\/+$/, ""), {
         transports: ["websocket", "polling"],
+        tryAllTransports: true,
         auth: (callback) => {
             fetch("/api/socket-token", {
                 credentials: "same-origin",
+                signal: AbortSignal.timeout(10000),
                 cache: "no-store",
             })
                 .then(async (response) => {
@@ -21,7 +25,7 @@ if(!socket){
                     if (response.status === 401) return callback({});
                     if (!response.ok) return callback({ socketAuthError: response.status });
                     const data = await response.json();
-                    callback({ token: data.token });
+                    callback(data?.token ? { token: data.token } : { socketAuthError: "missing" });
                 })
                 .catch(() => callback({ socketAuthError: "unavailable" }));
         },
@@ -31,6 +35,7 @@ if(!socket){
         reconnectionDelayMax: 5000,
         timeout: 20000,
     })
+    if (typeof window !== "undefined") installRecovery(socket)
 }
 return socket
 }
