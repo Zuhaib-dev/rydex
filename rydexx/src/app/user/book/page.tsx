@@ -1,6 +1,7 @@
 "use client";
 
 import { Suspense, useMemo, useEffect, useState, useRef, useCallback } from "react";
+import { useNearbyVehicles } from "@/hooks/useNearbyVehicles";
 import { useRouter, useSearchParams } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import { OLA_MAPS_API_KEY } from "@/lib/mapConfig";
@@ -108,6 +109,8 @@ function TripEditor() {
 
   // Scheduling Toggles
   const [scheduleMode, setScheduleMode] = useState<"now" | "later">(localTime ? "later" : "now");
+  const {areas} = useNearbyVehicles(pickupLat ?? 0, pickupLng ?? 0, vehicle,
+    pickupLat != null && pickupLng != null && scheduleMode === "now");
   const [scheduleDate, setScheduleDate] = useState(localTime.slice(0,10));
   const [scheduleTime, setScheduleTime] = useState(localTime.slice(11,16));
 
@@ -383,7 +386,7 @@ function TripEditor() {
         <RouteMap pickup={pickup} drop={drop}
           pickupCoord={pickupLat != null && pickupLng != null ? [pickupLat, pickupLng] : null}
           dropCoord={dropLat != null && dropLng != null ? [dropLat, dropLng] : null}
-          pinTarget={pinTarget} onPin={placePin} />
+          areas={areas} vehicleType={vehicle} pinTarget={pinTarget} onPin={placePin} />
         <div className="absolute top-[max(12px,env(safe-area-inset-top))] left-3 right-3 flex items-start gap-2 pointer-events-none">
           <button aria-label="Go back" onClick={() => router.back()} className="pointer-events-auto grid place-items-center size-11 rounded-full bg-white shadow"><ArrowLeft size={19}/></button>
           <div className="mx-auto rounded-3xl bg-zinc-950/95 p-1 shadow text-white pointer-events-auto">

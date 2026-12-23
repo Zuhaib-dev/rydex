@@ -35,3 +35,23 @@ it("ignores superseded responses and merges nearby refreshes", async () => {
   }
   expect(socket.listenerCount("driver-availability-updated")).toBe(0);
 });
+
+it("recovers an empty search after a missed driver notification", async () => {
+  vi.useFakeTimers();
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(Response.json({success:true,vehicles:[],nearbyCount:0}))
+    .mockResolvedValueOnce(Response.json({success:true,vehicles:["car"],nearbyCount:1}));
+  vi.stubGlobal("fetch",fetcher);
+  const hook = renderHook(() => useNearbyVehicles<string>(34,74,"car",true));
+  try {
+    await act(async () => {await vi.advanceTimersByTimeAsync(1);});
+    expect(hook.result.current.nearbyCount).toBe(0);
+    await act(async () => {await vi.advanceTimersByTimeAsync(5000);});
+    expect(hook.result.current.vehicles).toEqual(["car"]);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  } finally {
+    hook.unmount();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});

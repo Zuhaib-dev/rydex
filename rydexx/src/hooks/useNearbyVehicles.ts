@@ -38,16 +38,18 @@ export function useNearbyVehicles<T>(latitude: number, longitude: number, vehicl
       request = controller;
       const timeout = window.setTimeout(() => controller.abort(), 10000);
       setRefreshing(true);
-      let failed = false;
+      let nextRefresh = 8000;
       try {
         const response = await fetch("/api/vehicles/nearby", {
           method: "POST", headers: {"Content-Type": "application/json"}, body: key, signal: controller.signal,
         });
         const data = await response.json();
         if (!response.ok || !data.success) throw new Error("Availability unavailable");
+        // A driver can come online before this tab joins the nearby socket room.
+        // Recheck empty searches even when the transport appears connected.
+        nextRefresh = data.vehicles.length ? 30000 : 5000;
         if (!disposed && request === controller) setResult({...data, key});
       } catch {
-        failed = true;
         if (!disposed && request === controller) {
           setResult({key, vehicles: [], nearbyCount: 0, searchRadiusKm: null, error: true});
         }
@@ -56,7 +58,7 @@ export function useNearbyVehicles<T>(latitude: number, longitude: number, vehicl
         if (!disposed && request === controller) {
           request = undefined;
           setRefreshing(false);
-          schedule(dirty ? 300 : failed || !socket.connected ? 8000 : 30000);
+          schedule(dirty ? 300 : socket.connected ? nextRefresh : Math.min(nextRefresh, 8000));
           dirty = false;
         }
       }
