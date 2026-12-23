@@ -30,7 +30,8 @@ vi.mock("@/lib/adminEvents", () => ({ notifyAdminDashboard: vi.fn() }));
 vi.mock("@/lib/socketServer", () => ({ emitToSocketServer: vi.fn() }));
 vi.mock("@/lib/redis", () => ({ getRedisClient: () => ({
   get: async () => null, del: vi.fn(), set: async () => "OK",
-  geosearch: async () => [[String(driver), "100"]],
+  // A valid mobile fix can exist in MongoDB while the secondary geo index is empty.
+  geosearch: async () => [],
   pipeline: () => ({ get: vi.fn(), exec: async () => [[null, null]] }),
 }) }));
 let db: MongoMemoryServer;
@@ -61,6 +62,19 @@ it("books once, accepts, selects cash and completes both OTP legs with private r
   });
   const request = (data: object = {}) => new NextRequest("http://localhost", { method: "POST", body: JSON.stringify(data) });
   const preview = async () => (await nearby(request({latitude: 34, longitude: 74, vehicleType: "car"}))).json();
+  const search = async (latitude: number, vehicleType = "car") =>
+    (await nearby(request({latitude, longitude:74, vehicleType}))).json();
+  expect(await search(34.2)).toMatchObject({nearbyCount:0});
+  expect(await search(34, "bike")).toMatchObject({nearbyCount:0});
+  await User.updateOne({_id:driver}, {lastLocationAt:new Date(Date.now()-60000)});
+  expect(await preview()).toMatchObject({nearbyCount:0});
+  await User.updateOne({_id:driver}, {lastLocationAt:new Date()});
+  await User.updateOne({_id:driver}, {isPartnerAvailable:false});
+  expect(await preview()).toMatchObject({nearbyCount:0});
+  await User.updateOne({_id:driver}, {isPartnerAvailable:true, isPartnerBlocked:true});
+  expect(await preview()).toMatchObject({nearbyCount:0});
+  await User.updateOne({_id:driver}, {isPartnerBlocked:false});
+  expect(await search(34.06)).toMatchObject({nearbyCount:1,searchRadiusKm:7});
   const available = await preview();
   expect(available.nearbyCount).toBe(1);
   expect(available.areas).toEqual([{latitude: 34.002, longitude: 74.002, count: 1}]);

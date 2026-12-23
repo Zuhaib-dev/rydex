@@ -11,6 +11,7 @@ import {
 import {
   estimatePickupEtaMinutes,
   estimateRoadDistanceMeters,
+  straightLineMeters,
   type LngLat,
 } from "./geo";
 
@@ -50,26 +51,6 @@ type FindOptions = {
 async function getBusyPartnerIds(candidateIds: mongoose.Types.ObjectId[]) {
   if (!candidateIds.length) return new Set<string>();
 
-  const redisBusySet = new Set<string>();
-  let redisClient: ReturnType<typeof getRedisClient> | null = null;
-  try {
-    redisClient = getRedisClient();
-    const pipeline = redisClient.pipeline();
-    candidateIds.forEach((id) => pipeline.get(`driver:busy:${String(id)}`));
-    const results = await pipeline.exec();
-
-    if (results) {
-      candidateIds.forEach((id, index) => {
-        const [err, val] = results[index] as [Error | null, string | null];
-        if (!err && val) {
-          redisBusySet.add(String(id));
-        }
-      });
-    }
-  } catch (err) {
-    console.warn("[getBusyPartnerIds] Redis lookup failed; checking booking state:", err);
-  }
-
   // MongoDB is authoritative. A missing or expired Redis lock must never let
   // an already assigned partner get a second booking.
   const busy = await Booking.distinct("driver", {
@@ -77,15 +58,7 @@ async function getBusyPartnerIds(candidateIds: mongoose.Types.ObjectId[]) {
     status: { $in: [...ACTIVE_DRIVER_STATUSES] },
   });
 
-  const actualBusySet = new Set(busy.map((id) => String(id)));
-  if (redisClient) {
-    for (const id of redisBusySet) {
-      if (!actualBusySet.has(id)) {
-        void redisClient.del(`driver:busy:${id}`).catch(() => {});
-      }
-    }
-  }
-  return actualBusySet;
+  return new Set(busy.map(id => String(id)));
 }
 
 async function fetchVehiclesForPartners(
@@ -100,87 +73,8 @@ async function fetchVehiclesForPartners(
   }).select("_id owner type").lean();
 }
 
-type RedisGeoResult<T> = {
-  success: boolean;
-  data: T;
-};
-
-/**
- * Try to get nearby driver IDs from Redis GeoSet.
- * Returns success: true with the results (even if empty), or success: false on failure.
- */
-async function getNearbyIdsFromRedis(
-  pickupCoordinates: LngLat,
-  radiusMeters: number,
-): Promise<RedisGeoResult<Map<string, number>>> {
-  try {
-    const redis = getRedisClient();
-    const results = (await redis.geosearch(
-      "driver:locations:active",
-      "FROMLONLAT",
-      pickupCoordinates[0],
-      pickupCoordinates[1],
-      "BYRADIUS",
-      radiusMeters,
-      "m",
-      "ASC",
-      "WITHDIST"
-    )) as Array<[string, string]> | null;
-    const map = new Map<string, number>();
-    if (results) {
-      for (const [id, dist] of results) {
-        map.set(id, parseFloat(dist));
-      }
-    }
-    return { success: true, data: map };
-  } catch (err) {
-    console.warn("[findPartner] Redis GeoSearch failed, will use MongoDB fallback:", err);
-    return { success: false, data: new Map() };
-  }
-}
-
-/**
- * MongoDB $near fallback — returns candidate IDs sorted by proximity.
- * Used when Redis is unavailable or GeoSet is empty.
- */
-async function getNearbyIdsFromMongo(
-  pickupCoordinates: LngLat,
-  radiusMeters: number,
-  excludePartnerIds: string[],
-): Promise<string[]> {
-  const locationCutoff = new Date(Date.now() - MATCH_LOCATION_MAX_AGE_MS);
-  const excludeObjectIds = excludePartnerIds
-    .filter(Boolean)
-    .map((id) => new mongoose.Types.ObjectId(id));
-
-  const partners = await User.find({
-    role: "partner",
-    isOnline: true,
-    isPartnerAvailable: { $ne: false },
-    partnerStatus: "approved",
-    isPartnerBlocked: { $ne: true },
-    ...(excludeObjectIds.length ? { _id: { $nin: excludeObjectIds } } : {}),
-    lastLocationAt: { $gte: locationCutoff },
-    location: {
-      $near: {
-        $geometry: {
-          type: "Point",
-          coordinates: pickupCoordinates,
-        },
-        $maxDistance: radiusMeters,
-      },
-    },
-  })
-    .select("_id")
-    .lean();
-
-  return partners.map((p) => String(p._id));
-}
-
-/**
- * Finds the closest eligible partner+vehicle for a pickup point.
- * Tries Redis GeoSet first for sub-millisecond lookup, falls back to MongoDB $near.
- */
+// Use the same persisted fixes as the tower. An empty or incomplete Redis
+// geo index must not hide a driver from either preview or dispatch.
 export async function findClosestEligiblePartner(
   options: FindOptions,
 ): Promise<MatchedPartner | null> {
@@ -191,35 +85,10 @@ export async function findClosestEligiblePartner(
     radiusMeters,
   } = options;
 
-  // --- Step 1: Get nearby candidate IDs (Redis first, MongoDB fallback) ---
-  let nearbyDriverIds: string[];
-  let driverGeoMap = new Map<string, number>();
-
-  const redisResult = await getNearbyIdsFromRedis(pickupCoordinates, radiusMeters);
-
-  if (redisResult.success) {
-    // Redis fast-path succeeded
-    driverGeoMap = redisResult.data;
-    nearbyDriverIds = Array.from(driverGeoMap.keys());
-  } else {
-    // Redis unavailable — fall back to MongoDB
-    console.log("[findPartner] Using MongoDB $near fallback for candidate lookup");
-    nearbyDriverIds = await getNearbyIdsFromMongo(pickupCoordinates, radiusMeters, excludePartnerIds);
-  }
-
-  if (nearbyDriverIds.length === 0) return null;
-
-  // --- Step 2: Filter out excluded partners ---
-  const excludeStrIds = new Set(excludePartnerIds.map((id) => String(id)));
-  const candidateIds = nearbyDriverIds.filter((id) => !excludeStrIds.has(id));
-  if (candidateIds.length === 0) return null;
-
-  // --- Step 3: Fetch partner details from MongoDB ---
-  const candidateObjectIds = candidateIds.map((id) => new mongoose.Types.ObjectId(id));
   const locationCutoff = new Date(Date.now() - MATCH_LOCATION_MAX_AGE_MS);
-
   const partners = await User.find({
-    _id: { $in: candidateObjectIds },
+    ...(excludePartnerIds.length ? { _id: { $nin: excludePartnerIds } } : {}),
+    location: { $geoWithin: { $centerSphere: [pickupCoordinates, radiusMeters / 6371008.8] } },
     role: "partner",
     isOnline: true,
     isPartnerAvailable: { $ne: false },
@@ -232,33 +101,26 @@ export async function findClosestEligiblePartner(
 
   if (!partners.length) return null;
 
-  const partnerMap = new Map<string, typeof partners[0]>();
-  for (const p of partners) {
-    partnerMap.set(String(p._id), p);
-  }
-
   // Fair-share priority scoring:
   //   score = distanceKm - (idleHours * 0.15) - (rating * 0.5) - (premium ? 5.0 : 0)
   //   Lower score = higher priority (closer + idler + higher-rated + premium wins)
   const nowMs = Date.now();
-  const scored = candidateIds
-    .map((id) => {
-      const partner = partnerMap.get(id);
-      if (!partner) return null;
-      const distanceKm = (driverGeoMap.get(id) ?? 5000) / 1000;
-      const idleHours = (nowMs - new Date(partner.updatedAt as Date).getTime()) / 3_600_000;
-      const rating = partner.ratingAverage ?? 0;
-      // Premium partners get a massive priority boost equivalent to being 5km closer!
-      const premiumBoost = partner.isPremiumPartner ? 5.0 : 0;
-      const score = distanceKm - (idleHours * 0.15) - (rating * 0.5) - premiumBoost;
-      return { partner, score };
-    })
-    .filter(Boolean) as { partner: typeof partners[0]; score: number }[];
+  const scored = partners.flatMap(partner => {
+    const coords = partner.location?.coordinates as LngLat | undefined;
+    if (coords?.length !== 2 || !coords.every(Number.isFinite)) return [];
+    const distanceKm = straightLineMeters(pickupCoordinates, coords) / 1000;
+    const idleHours = (nowMs - new Date(partner.updatedAt as Date).getTime()) / 3_600_000;
+    const rating = partner.ratingAverage ?? 0;
+    // Premium partners get a massive priority boost equivalent to being 5km closer!
+    const premiumBoost = partner.isPremiumPartner ? 5.0 : 0;
+    const score = distanceKm - (idleHours * 0.15) - (rating * 0.5) - premiumBoost;
+    return [{ partner, score, coords, straightMeters: distanceKm * 1000 }];
+  });
 
   scored.sort((a, b) => a.score - b.score);
   const sortedPartners = scored.map((s) => s.partner);
 
-  // --- Step 4: Check busy partners and fetch vehicles (in parallel) ---
+  // Check busy partners and fetch vehicles in parallel.
   const partnerIds = sortedPartners.map((p) => p._id as mongoose.Types.ObjectId);
   const activeVehicleIds = sortedPartners
     .map((p) => p.activeVehicleId)
@@ -274,25 +136,21 @@ export async function findClosestEligiblePartner(
     vehicleByOwner.set(String(v.owner), v);
   }
 
-  // --- Step 5: Pick first available, non-busy partner with a vehicle and optional lock ---
+  // Keep preview and dispatch eligibility identical.
   let first: MatchedPartner | null = null;
-  for (const partner of sortedPartners) {
+  for (const {partner, coords, straightMeters} of scored) {
     const pid = String(partner._id);
     if (busyIds.has(pid)) continue;
 
     const vehicle = vehicleByOwner.get(pid);
     if (!vehicle || String(vehicle._id) !== String(partner.activeVehicleId)) continue;
 
-    const coords = partner.location?.coordinates as LngLat | undefined;
-    if (coords?.length !== 2 || !coords.every(Number.isFinite)) continue;
     if (options.skipLock && options.collectPreview) {
       options.collectPreview(coords);
       if (first) continue;
     }
 
-    const straightMeters =
-      driverGeoMap.get(pid) ?? estimateRoadDistanceMeters(pickupCoordinates, coords);
-    const roadMeters = straightMeters;
+    const roadMeters = estimateRoadDistanceMeters(pickupCoordinates, coords);
 
     // --- Distributed Lock (Redlock) — skip for preview searches ---
     if (!options.skipLock) {
