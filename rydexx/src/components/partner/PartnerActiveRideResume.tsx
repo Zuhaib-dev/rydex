@@ -21,7 +21,9 @@ export default function PartnerActiveRideResume() {
       .then((response) => (response.ok ? response.json() : null))
       .then((booking) => {
         if (!cancelled && booking?._id) {
-          router.replace("/partner/active-ride");
+          if (booking.status === "awaiting_payment" && booking.paymentStatus === "pass") {
+            if (pathname !== "/partner/validator") router.replace("/partner/validator?bookingId=" + booking._id);
+          } else router.replace("/partner/active-ride");
         }
       })
       .catch(() => undefined)

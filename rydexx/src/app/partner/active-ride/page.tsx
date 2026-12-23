@@ -1,5 +1,6 @@
 "use client";
 
+import { ActionBar } from "./ActionBar";
 import dynamic from "next/dynamic";
 import {
   Phone,
@@ -8,12 +9,8 @@ import {
   IndianRupee,
   ChevronUp,
   Clock,
-  Zap,
   CheckCircle2,
-  KeyRound,
-  ArrowRight,
   MapPin,
-  Navigation,
   MessageCircle,
   AlertCircle,
   XCircle,
@@ -65,6 +62,7 @@ export interface IBooking {
   dropLocation?: { type: "Point"; coordinates: [number, number] };
   routePolyline?: GeoJSON.LineString;
   fare: number;
+  partnerAmount?: number;
   status: BookingStatus;
   paymentStatus: PaymentStatus;
   paymentMethod?: PaymentMethod;
@@ -169,7 +167,7 @@ function getPaymentSummary(ride: Pick<IBooking, "paymentMethod" | "paymentStatus
 }
 
 const TERMINAL = ["completed", "cancelled", "rejected", "expired"];
-const PEEK_H = 220;
+
 
 /* ══════════════════════════════════════════════════════════════════════ */
 export default function DriverRidePage() {
@@ -183,21 +181,8 @@ export default function DriverRidePage() {
   const [distanceToPickup, setDistanceToPickup] = useState(0);
   const [distanceToDrop, setDistanceToDrop] = useState(0);
 
-  /* Pickup OTP */
-  const [otpMode, setOtpMode] = useState(false);
-  const [otp, setOtp] = useState("");
-  const [loadingOtp, setLoadingOtp] = useState(false);
-  const [otpVerified, setOtpVerified] = useState(false);
-  const [otpError, setOtpError] = useState("");
-  const [sendingPickupOtp, setSendingPickupOtp] = useState(false);
-
-  /* Drop OTP */
-  const [dropOtpMode, setDropOtpMode] = useState(false);
-  const [dropOtp, setDropOtp] = useState("");
-  const [loadingDropOtp, setLoadingDropOtp] = useState(false);
-  const [dropOtpError, setDropOtpError] = useState("");
-  const [sendingDropOtp, setSendingDropOtp] = useState(false);
-
+  const [syncFailed,setSyncFailed] = useState(false);
+  const revision = useRef(0);
   /* Chat & Sheet */
   const [chatOpen, setChatOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -225,15 +210,26 @@ export default function DriverRidePage() {
 
   /* Keep latest booking in a ref so GPS callback never has stale closure */
   const bookingRef = useRef<IBooking | null>(null);
-  bookingRef.current = booking;
+  useEffect(() => { bookingRef.current = booking; }, [booking]);
 
   /* ── FETCH ── */
   const fetchActiveBooking = useCallback((silent = false) => {
-    if (!silent) setFetchDone(false);
-    fetch("/api/partner/bookings/active")
-      .then((r) => (r.ok ? r.json() : null))
+
+    const request = ++revision.current;
+    const existing = bookingRef.current;
+    const path = silent && existing ? "/api/booking/" + existing._id : "/api/partner/bookings/active";
+    fetch(path, {cache:"no-store",signal:AbortSignal.timeout(10000)})
+      .then(r => {
+        if (!r.ok) throw new Error("Ride sync failed");
+        return r.json();
+      })
       .then((data) => {
+        if (request !== revision.current) return;
+        setSyncFailed(false);
         if (data && data._id) {
+          if (existing && existing._id === data._id && typeof data.user === "string" && String(existing.user?._id) === data.user) {
+            data.user = existing.user;
+          }
           setBooking(data);
           if (data.pickupLocation?.coordinates) {
             setPickupPos([
@@ -247,18 +243,11 @@ export default function DriverRidePage() {
               data.dropLocation.coordinates[0],
             ]);
           }
-          if (data.status === "started") {
-            setOtpVerified(true);
-            setOtpMode(false);
-          }
-          if (data.status === "completed") {
-            setOtpVerified(true);
-          }
         } else {
           setBooking(null);
         }
       })
-      .catch((err) => console.error("Fetch error:", err))
+      .catch(() => { if (request === revision.current) setSyncFailed(true); })
       .finally(() => {
         if (!silent) setFetchDone(true);
       });
@@ -267,6 +256,14 @@ export default function DriverRidePage() {
   useEffect(() => {
     fetchActiveBooking();
   }, [fetchActiveBooking]);
+
+  useEffect(() => {
+    if (!booking?._id || TERMINAL.includes(booking.status)) return;
+    const timer = setInterval(() => {
+      if (!document.hidden) fetchActiveBooking(true);
+    }, booking.status === "awaiting_payment" ? 8000 : 30000);
+    return () => clearInterval(timer);
+  }, [booking?._id, booking?.status, fetchActiveBooking]);
 
   /* ── WAKE LOCK to keep screen awake ── */
   useEffect(() => {
@@ -307,7 +304,7 @@ export default function DriverRidePage() {
   const tracking = Boolean(booking?._id && ["confirmed", "arriving", "arrived", "started"].includes(booking.status));
   useActiveRideTracking(tracking);
   const { position: rawPosition, speedKmh, headingDegrees } = useSharedLocation(tracking);
-  const [now, setNow] = useState(0);
+  const [now, setNow] = useState(Date.now);
   const lastDeviation = useRef(0);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 2000);
@@ -336,16 +333,13 @@ export default function DriverRidePage() {
     onReconnect: () => {
       fetchActiveBooking(true);
     },
+    onPatch: () => { revision.current++; setSyncFailed(false); },
     onStatusChange: (nextStatus) => {
-      if (nextStatus === "started") {
-        setOtpVerified(true);
-        setOtpMode(false);
-        setOtp("");
+      if (nextStatus === "started" || nextStatus === "completed") {
+        setChatOpen(false);
+        setExpanded(false);
       }
-      if (nextStatus === "completed") {
-        setOtpVerified(true);
-        setDropOtpMode(false);
-      }
+      if (nextStatus === "confirmed") fetchActiveBooking(true);
     },
   });
 
@@ -357,96 +351,6 @@ export default function DriverRidePage() {
       return () => clearTimeout(timer);
     }
   }, [realtimeToast]);
-
-  /* ── OTP HANDLERS ── */
-  const sendPickupOtp = async () => {
-    if (!booking?._id) return;
-    setSendingPickupOtp(true);
-    try {
-      await fetch("/api/partner/bookings/send-pickup-otp", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ bookingId: booking._id }),
-      });
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setSendingPickupOtp(false);
-    }
-  };
-
-  const handleVerifyOtp = async () => {
-    if (!otp || otp.length < 4) return;
-    setOtpError("");
-    try {
-      setLoadingOtp(true);
-      const res = await fetch("/api/partner/bookings/verify-pickup-otp", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ bookingId: booking?._id, otp }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setOtpError(data.message || "Invalid OTP");
-        return;
-      }
-      setOtpVerified(true);
-      setOtpMode(false);
-      setOtp("");
-      setChatOpen(false);
-      setBooking((prev) => (prev ? { ...prev, status: "started" } : prev));
-    } catch {
-      setOtpError("Verification failed");
-    } finally {
-      setLoadingOtp(false);
-    }
-  };
-
-  const sendDropOtp = async () => {
-    if (!booking?._id) return;
-    setSendingDropOtp(true);
-    try {
-      await fetch("/api/partner/bookings/send-drop-otp", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ bookingId: booking._id }),
-      });
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setSendingDropOtp(false);
-    }
-  };
-
-  const handleVerifyDropOtp = async () => {
-    if (!dropOtp || dropOtp.length < 4) return;
-    setDropOtpError("");
-    try {
-      setLoadingDropOtp(true);
-      const res = await fetch("/api/partner/bookings/verify-drop-otp", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ bookingId: booking?._id, otp: dropOtp }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setDropOtpError(data.message || "Invalid OTP");
-        return;
-      }
-      setDropOtp("");
-      setDropOtpMode(false);
-      
-      if (booking?.paymentStatus === "pass") {
-        window.location.href = `/partner/validator?bookingId=${booking._id}`;
-      } else {
-        setBooking((prev) => (prev ? { ...prev, status: "completed" } : prev));
-      }
-    } catch {
-      setDropOtpError("Verification failed");
-    } finally {
-      setLoadingDropOtp(false);
-    }
-  };
 
   const handleMockGPS = process.env.NODE_ENV !== "production"
     ? () => {
@@ -462,7 +366,7 @@ export default function DriverRidePage() {
         setRealtimeToast({
           message: booking.status === "started" ? "GPS mocked near dropoff!" : "GPS mocked near pickup!",
           type: "success",
-          id: Date.now(),
+          id: now,
         });
       }
     : undefined;
@@ -474,7 +378,7 @@ export default function DriverRidePage() {
   /* Loading */
   if (!fetchDone)
     return (
-      <div className="h-screen w-full bg-zinc-950 flex items-center justify-center">
+      <div className="h-dvh w-full bg-zinc-950 flex items-center justify-center">
         <div className="flex flex-col items-center gap-4">
           <div className="w-12 h-12 rounded-full border-2 border-white/20 border-t-white animate-spin" />
           <p className="text-white/40 text-sm tracking-widest uppercase font-medium">
@@ -484,10 +388,14 @@ export default function DriverRidePage() {
       </div>
     );
 
+  if (syncFailed && !booking) return <div className="grid h-dvh place-items-center bg-zinc-950 text-white">
+    <button className="rounded-xl bg-white p-4 text-zinc-950" onClick={() => {setFetchDone(false);fetchActiveBooking();}}>Couldn’t load ride · Retry</button>
+  </div>;
+
   /* No active booking */
   if (!booking)
     return (
-      <div className="h-screen w-full bg-zinc-950 flex flex-col items-center justify-center px-6">
+      <div className="h-dvh w-full bg-zinc-950 flex flex-col items-center justify-center px-6">
         <motion.div
           initial={{ scale: 0.8, opacity: 0 }}
           animate={{ scale: 1, opacity: 1 }}
@@ -515,7 +423,7 @@ export default function DriverRidePage() {
           </p>
           <motion.button
             whileTap={{ scale: 0.97 }}
-            onClick={() => (window.location.href = "/")}
+            onClick={() => (window.location.href = "/partner")}
             className="bg-white text-zinc-900 px-8 py-4 rounded-2xl text-sm font-bold hover:bg-zinc-100 transition-colors"
           >
             Back to Dashboard
@@ -541,7 +449,7 @@ export default function DriverRidePage() {
   /* No booking found after fetch */
   if (!booking || !pickupPos || !dropPos)
     return (
-      <div className="h-screen w-full bg-zinc-950 flex items-center justify-center">
+      <div className="h-dvh w-full bg-zinc-950 flex items-center justify-center">
         <div className="flex flex-col items-center gap-4">
           <div className="w-12 h-12 rounded-full border-2 border-white/20 border-t-white animate-spin" />
           <p className="text-white/40 text-sm tracking-widest uppercase font-medium">
@@ -565,27 +473,6 @@ export default function DriverRidePage() {
     canChat,
     displayEta,
     displayDistance,
-    otpMode,
-    otp,
-    loadingOtp,
-    otpVerified,
-    otpError,
-    setOtpMode,
-    setOtp,
-    setOtpError,
-    handleVerifyOtp,
-    sendPickupOtp,
-    dropOtpMode,
-    dropOtp,
-    loadingDropOtp,
-    dropOtpError,
-    setDropOtpMode,
-    setDropOtp,
-    setDropOtpError,
-    handleVerifyDropOtp,
-    sendDropOtp,
-    sendingPickupOtp,
-    sendingDropOtp,
     chatOpen,
     unreadCount,
     setUnreadCount,
@@ -601,7 +488,7 @@ export default function DriverRidePage() {
   };
 
   return (
-    <div className="h-screen w-full bg-zinc-100 flex flex-col lg:flex-row overflow-hidden">
+    <div className="h-dvh w-full bg-zinc-100 flex flex-col lg:flex-row overflow-hidden">
       {/* MAP */}
       <div className="relative flex-1 h-full z-0">
         <LiveRideMap
@@ -653,102 +540,34 @@ export default function DriverRidePage() {
         </motion.div>
       </div>
 
-      {/* DESKTOP PANEL */}
-      <motion.div
-        initial={{ x: 60, opacity: 0 }}
-        animate={{ x: 0, opacity: 1 }}
-        transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1] }}
-        className="hidden lg:flex w-105 xl:w-115 bg-white border-l border-zinc-100 flex-col overflow-hidden"
-      >
-        <div className="bg-zinc-950 px-6 py-5 shrink-o">
-          <p className="text-zinc-500 text-[10px] tracking-[0.2em] uppercase font-semibold mb-1">
-            Driver Panel
-          </p>
-          <div className="flex items-center justify-between">
-            <h1 className="text-white text-xl font-bold">Active Ride</h1>
-            {isActive && (
-              <div className="flex items-center gap-2 bg-white/10 px-3 py-1.5 rounded-full">
-                <Zap size={12} className="text-amber-400" />
-                <span className="text-white text-xs font-semibold">
-                  {Math.round(displayEta)} min
-                </span>
-              </div>
-            )}
-          </div>
+      <aside className={`fixed inset-x-0 bottom-0 z-20 flex flex-col rounded-t-3xl bg-white text-zinc-950 shadow-xl lg:static lg:h-full lg:w-[420px] lg:rounded-none ${expanded ? "h-[82dvh]" : "max-h-[60dvh] lg:max-h-none"}`}>
+        <button type="button" aria-expanded={expanded} onClick={() => setExpanded(value=>!value)}
+          className="flex min-h-14 items-center justify-between gap-2 border-b border-zinc-100 px-5 py-3 text-left lg:pointer-events-none">
+          <span className="min-w-0"><strong className="block text-base">{cfg.label}</strong>
+            <span className="block truncate text-sm text-zinc-600">{status === "started" ? booking.dropAddress : booking.pickupAddress}</span>
+          </span>
+          <ChevronUp className={`shrink-0 lg:hidden ${expanded ? "rotate-180" : ""}`} size={20}/>
+        </button>
+        {syncFailed && <button role="status" onClick={()=>fetchActiveBooking(true)} className="bg-amber-50 p-3 text-sm">Ride update delayed · Retry</button>}
+        <div className={`min-h-0 flex-1 overflow-y-auto overscroll-contain lg:block ${expanded ? "" : "hidden"}`}>
+          <PanelContent {...panelProps} />
         </div>
-        <div className="flex-1 flex flex-col overflow-hidden">
-          <div className="flex-1 overflow-y-auto scrollbar-hide">
-            <PanelContent {...panelProps} />
-          </div>
-          <ActionBar {...panelProps} />
-        </div>
-      </motion.div>
-
-      {/* MOBILE BOTTOM SHEET */}
-      <div className="lg:hidden fixed bottom-0 left-0 right-0 z-20 pointer-events-none">
-        <motion.div
-          className="bg-white rounded-t-3xl shadow-2xl pointer-events-auto overflow-hidden flex flex-col"
-          animate={{ height: expanded ? "82vh" : PEEK_H }}
-          transition={{ type: "spring", stiffness: 320, damping: 38 }}
-        >
-          <div
-            className="shrink-o cursor-pointer select-none"
-            onClick={() => setExpanded((v) => !v)}
-            onPointerDown={(e) => {
-              const startY = e.clientY;
-              const onUp = (ev: PointerEvent) => {
-                if (ev.clientY - startY < -30) setExpanded(true);
-                if (ev.clientY - startY > 30) setExpanded(false);
-                window.removeEventListener("pointerup", onUp);
-              };
-              window.addEventListener("pointerup", onUp);
-            }}
-          >
-            <div className="pt-3 pb-1">
-              <div className="w-10 h-1 bg-zinc-200 rounded-full mx-auto" />
-            </div>
-            <div className="px-5 py-3 flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <span
-                  className={`w-2.5 h-2.5 rounded-full shrink-o ${cfg.dot}`}
-                />
-                <div>
-                  <p className="text-sm font-bold text-zinc-900 leading-tight">
-                    {cfg.label}
-                  </p>
-                  <p className="text-xs text-zinc-400 leading-tight">
-                    {cfg.sublabel}
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-3">
-                {isActive && (
-                  <div className="text-right">
-                    <p className="text-2xl font-black text-zinc-900 leading-none">
-                      {Math.round(displayEta)}
-                    </p>
-                    <p className="text-[10px] text-zinc-400 uppercase tracking-wider">
-                      min
-                    </p>
-                  </div>
-                )}
-                <motion.div
-                  animate={{ rotate: expanded ? 180 : 0 }}
-                  transition={{ duration: 0.28 }}
-                  className="w-8 h-8 rounded-full bg-zinc-100 flex items-center justify-center"
-                >
-                  <ChevronUp size={16} className="text-zinc-600" />
-                </motion.div>
-              </div>
-            </div>
-            <div className="h-px bg-zinc-100 mx-5" />
-          </div>
-          <div className="flex-1 overflow-y-auto min-h-0">
-            <PanelContent {...panelProps} />
-          </div>
-          <ActionBar {...panelProps} />
-        </motion.div>
-      </div>
+        {status === "awaiting_payment" && <div className="p-5 pb-[max(20px,env(safe-area-inset-bottom))] text-sm">
+          {booking.paymentStatus === "pass"
+            ? <a href={"/partner/validator?bookingId="+booking._id} className="block rounded-xl bg-zinc-950 p-4 text-center font-bold text-white">Validate pass</a>
+            : "Waiting for the rider to choose payment. You’ll see pickup instructions here once confirmed."}
+        </div>}
+        {isActive && <ActionBar key={booking._id + (status === "started" ? "-drop" : "-pickup")}
+          status={status} rideId={booking._id} onExpand={()=>setExpanded(true)}
+          onRefresh={()=>fetchActiveBooking(true)}
+          onTransition={next=>{
+            revision.current++;
+            setBooking(prev => prev && prev._id === booking._id && !TERMINAL.includes(prev.status) &&
+              !(next === "arrived" && prev.status === "started") ? {...prev,status:next} : prev);
+            if (next === "awaiting_payment") window.location.href = "/partner/validator?bookingId="+booking._id;
+            if (next === "started") {setExpanded(false);setChatOpen(false);}
+          }}/>}
+      </aside>
       <RideToasts toast={realtimeToast} />
     </div>
   );
@@ -756,261 +575,6 @@ export default function DriverRidePage() {
 
 /* ══════════════════════════════════════════════════════════════════════
    ACTION BAR
-══════════════════════════════════════════════════════════════════════ */
-function ActionBar({
-  status,
-  otpMode,
-  otp,
-  loadingOtp,
-  otpVerified,
-  otpError,
-  setOtpMode,
-  setOtp,
-  setOtpError,
-  handleVerifyOtp,
-  sendPickupOtp,
-  dropOtpMode,
-  dropOtp,
-  loadingDropOtp,
-  dropOtpError,
-  setDropOtpMode,
-  setDropOtp,
-  setDropOtpError,
-  handleVerifyDropOtp,
-  sendDropOtp,
-  sendingPickupOtp,
-  sendingDropOtp,
-}: React.ComponentProps<typeof import("./ActionBar").ActionBar>) {
-  const canVerifyPickup = ["confirmed", "arriving", "arrived"].includes(status);
-  if (![...["confirmed", "arriving", "arrived"], "started"].includes(status)) return null;
-
-  return (
-    <div className="shrink-o border-t border-zinc-100 bg-white px-5 py-4">
-      <AnimatePresence mode="wait">
-        {/* STATE 1 — Arrived */}
-        {canVerifyPickup && !otpMode && !otpVerified && (
-          <motion.button
-            key="arrived"
-            initial={{ opacity: 0, y: 6 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -6 }}
-            disabled={sendingPickupOtp}
-            onClick={async () => {
-              await sendPickupOtp();
-              setOtpMode(true);
-            }}
-            className="w-full bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 active:scale-[0.97] text-white py-4 rounded-2xl font-bold text-sm tracking-wide transition-all flex items-center justify-center gap-2"
-          >
-            {sendingPickupOtp ? (
-              <span className="flex items-center justify-center gap-2">
-                <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                Sending OTP…
-              </span>
-            ) : (
-              <>
-                <MapPin size={16} /> I&apos;ve Arrived at Pickup{" "}
-                <ArrowRight size={15} className="ml-1" />
-              </>
-            )}
-          </motion.button>
-        )}
-
-        {/* STATE 2 — Pickup OTP */}
-        {canVerifyPickup && otpMode && !otpVerified && (
-          <motion.div
-            key="pickup-otp"
-            initial={{ opacity: 0, y: 10, scale: 0.98 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -10, scale: 0.98 }}
-            transition={{ duration: 0.3 }}
-            className="bg-zinc-50 border border-zinc-200 rounded-2xl overflow-hidden"
-          >
-            <div className="bg-zinc-950 px-4 py-3 flex items-center gap-2">
-              <KeyRound size={14} className="text-amber-400" />
-              <p className="text-white text-xs font-bold tracking-wide uppercase">
-                Enter Customer OTP
-              </p>
-            </div>
-            <div className="p-4 space-y-3">
-              <p className="text-xs text-zinc-500">
-                Ask the customer for their 4-digit OTP to start the ride.
-              </p>
-              <div className="flex justify-center">
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={4}
-                  value={otp}
-                  onChange={(e) => {
-                    setOtp(e.target.value.replace(/\D/g, ""));
-                    setOtpError("");
-                  }}
-                  placeholder="· · · ·"
-                  className="w-48 border-2 border-zinc-200 focus:border-zinc-900 rounded-xl px-4 py-3 text-center text-2xl tracking-[0.5em] font-black outline-none transition-colors"
-                />
-              </div>
-              {otpError && (
-                <motion.p
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  className="text-red-500 text-xs text-center font-medium"
-                >
-                  {otpError}
-                </motion.p>
-              )}
-              <div className="flex gap-2">
-                <button
-                  onClick={() => {
-                    setOtpMode(false);
-                    setOtp("");
-                    setOtpError("");
-                  }}
-                  className="flex-1 border border-zinc-200 bg-white text-zinc-700 py-2.5 rounded-xl text-sm font-semibold active:scale-[0.97] transition-all"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleVerifyOtp}
-                  disabled={loadingOtp || otp.length < 4}
-                  className="flex-1 bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 text-white py-2.5 rounded-xl text-sm font-bold active:scale-[0.97] transition-all"
-                >
-                  {loadingOtp ? (
-                    <span className="flex items-center justify-center gap-2">
-                      <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                      Verifying…
-                    </span>
-                  ) : (
-                    "Verify OTP"
-                  )}
-                </button>
-              </div>
-            </div>
-          </motion.div>
-        )}
-
-        {/* STATE 3 — Pickup verified */}
-        {otpVerified && canVerifyPickup && (
-          <motion.div
-            key="pickup-verified"
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0 }}
-          >
-            <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-100 px-4 py-2.5 rounded-xl">
-              <CheckCircle2 size={15} className="text-emerald-600 shrink-o" />
-              <p className="text-emerald-700 text-xs font-semibold">
-                OTP Verified — Ride has started
-              </p>
-            </div>
-          </motion.div>
-        )}
-
-        {/* STATE 4 — Mark as Dropped */}
-        {status === "started" && !dropOtpMode && (
-          <motion.button
-            key="drop-btn"
-            initial={{ opacity: 0, y: 6 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -6 }}
-            disabled={sendingDropOtp}
-            onClick={async () => {
-              await sendDropOtp();
-              setDropOtpMode(true);
-            }}
-            className="w-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 active:scale-[0.97] text-white py-4 rounded-2xl font-bold text-sm tracking-wide transition-all flex items-center justify-center gap-2"
-          >
-            {sendingDropOtp ? (
-              <span className="flex items-center justify-center gap-2">
-                <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                Sending OTP…
-              </span>
-            ) : (
-              <>
-                <Navigation size={16} /> Mark as Dropped <ArrowRight size={15} />
-              </>
-            )}
-          </motion.button>
-        )}
-
-        {/* STATE 5 — Drop OTP */}
-        {status === "started" && dropOtpMode && (
-          <motion.div
-            key="drop-otp"
-            initial={{ opacity: 0, y: 10, scale: 0.98 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -10, scale: 0.98 }}
-            transition={{ duration: 0.3 }}
-            className="bg-zinc-50 border border-zinc-200 rounded-2xl overflow-hidden"
-          >
-            <div className="bg-emerald-700 px-4 py-3 flex items-center gap-2">
-              <KeyRound size={14} className="text-white" />
-              <p className="text-white text-xs font-bold tracking-wide uppercase">
-                Confirm Drop OTP
-              </p>
-            </div>
-            <div className="p-4 space-y-3">
-              <p className="text-xs text-zinc-500">
-                Ask the customer for their drop OTP to complete the ride.
-              </p>
-              <div className="flex justify-center">
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={4}
-                  value={dropOtp}
-                  onChange={(e) => {
-                    setDropOtp(e.target.value.replace(/\D/g, ""));
-                    setDropOtpError("");
-                  }}
-                  placeholder="· · · ·"
-                  className="w-48 border-2 border-zinc-200 focus:border-emerald-600 rounded-xl px-4 py-3 text-center text-2xl tracking-[0.5em] font-black outline-none transition-colors"
-                />
-              </div>
-              {dropOtpError && (
-                <motion.p
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  className="text-red-500 text-xs text-center font-medium"
-                >
-                  {dropOtpError}
-                </motion.p>
-              )}
-              <div className="flex gap-2">
-                <button
-                  onClick={() => {
-                    setDropOtpMode(false);
-                    setDropOtp("");
-                    setDropOtpError("");
-                  }}
-                  className="flex-1 border border-zinc-200 bg-white text-zinc-700 py-2.5 rounded-xl text-sm font-semibold active:scale-[0.97] transition-all"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleVerifyDropOtp}
-                  disabled={loadingDropOtp || dropOtp.length < 4}
-                  className="flex-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white py-2.5 rounded-xl text-sm font-bold active:scale-[0.97] transition-all"
-                >
-                  {loadingDropOtp ? (
-                    <span className="flex items-center justify-center gap-2">
-                      <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                      Verifying…
-                    </span>
-                  ) : (
-                    "Complete Ride"
-                  )}
-                </button>
-              </div>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
-  );
-}
-
-/* ══════════════════════════════════════════════════════════════════════
-   PANEL CONTENT
 ══════════════════════════════════════════════════════════════════════ */
 function PanelContent({
   booking,
@@ -1300,7 +864,7 @@ function CompletedScreen({ booking }: { booking: IBooking }) {
       }
       setSubmitted(true);
       setTimeout(() => {
-        window.location.href = "/";
+        window.location.href = "/partner";
       }, 2000);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong");
@@ -1314,7 +878,7 @@ function CompletedScreen({ booking }: { booking: IBooking }) {
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       transition={{ duration: 0.5 }}
-      className="h-screen w-full bg-zinc-950 flex flex-col overflow-y-auto"
+      className="h-dvh w-full bg-zinc-950 flex flex-col overflow-y-auto"
     >
       <div className="flex-1 flex flex-col items-center justify-center px-6 py-12">
         <motion.div
@@ -1348,7 +912,7 @@ function CompletedScreen({ booking }: { booking: IBooking }) {
 
           <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5 mb-3">
             <p className="text-zinc-500 text-[10px] uppercase tracking-widest font-semibold mb-1 text-center">
-              Fare Collected
+              Trip fare
             </p>
             <p className="text-white text-5xl font-black flex items-center justify-center gap-1 mb-4">
               <IndianRupee size={30} strokeWidth={2.5} /> {booking.fare}
@@ -1363,6 +927,9 @@ function CompletedScreen({ booking }: { booking: IBooking }) {
             </div>
           </div>
 
+          {booking.partnerAmount != null && (booking.partnerAmount > 0 || booking.fare === 0) && <p className="mb-4 rounded-xl bg-emerald-950 p-4 text-center text-emerald-200">
+            Your earnings · ₹{booking.partnerAmount.toFixed(2)}
+          </p>}
           {booking.user && (
             <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 flex items-center gap-3 mb-3">
               <div className="w-10 h-10 rounded-xl bg-zinc-800 flex items-center justify-center shrink-0">
@@ -1530,7 +1097,7 @@ function CompletedScreen({ booking }: { booking: IBooking }) {
 
           <motion.button
             whileTap={{ scale: 0.97 }}
-            onClick={() => (window.location.href = "/")}
+            onClick={() => (window.location.href = "/partner")}
             className="w-full border border-zinc-700 text-zinc-400 py-4 rounded-2xl text-sm font-semibold hover:bg-zinc-900 hover:text-white transition-all duration-200"
           >
             Back to Dashboard
@@ -1559,7 +1126,7 @@ function FailedScreen({
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       transition={{ duration: 0.5 }}
-      className="h-screen w-full bg-zinc-950 flex flex-col items-center justify-center px-6"
+      className="h-dvh w-full bg-zinc-950 flex flex-col items-center justify-center px-6"
     >
       <motion.div
         initial={{ scale: 0.5, opacity: 0 }}
@@ -1639,7 +1206,7 @@ function FailedScreen({
 
         <motion.button
           whileTap={{ scale: 0.97 }}
-          onClick={() => (window.location.href = "/")}
+          onClick={() => (window.location.href = "/partner")}
           className="w-full bg-white text-zinc-900 py-4 rounded-2xl text-sm font-bold hover:bg-zinc-100 transition-colors"
         >
           Back to Dashboard
