@@ -11,6 +11,10 @@ import { cadence, gpsPoint, separation, usableFix, type Point } from "@/lib/gps"
 import { useDriverAvailability } from "@/hooks/useDriverAvailability";
 import { useSharedLocation } from "@/hooks/useSharedLocation";
 
+type Presence = "connecting" | "online" | "offline" | "unavailable";
+const DriverPresence = createContext<Presence>("connecting");
+export const useDriverPresence = () => useContext(DriverPresence);
+
 const SetActiveRide = createContext<(value: boolean) => void>(() => {});
 
 export function useActiveRideTracking(active: boolean) {
@@ -30,6 +34,7 @@ export default function PartnerLiveTracker({ children }: { children: React.React
   const { data: session, status } = useSession();
   const driverId = status === "authenticated" && session.user.role === "partner" ? session.user.id : undefined;
   const { online } = useDriverAvailability(driverId);
+  const [presence, setPresence] = useState<Presence>("connecting");
   const [active, setActive] = useState(false);
   const { position, error, speedKmh, headingDegrees } = useSharedLocation(Boolean(driverId && (online || active)));
   const latest = useRef({ position, speedKmh, headingDegrees });
@@ -55,18 +60,31 @@ export default function PartnerLiveTracker({ children }: { children: React.React
       sent = fix;
     };
     send.current = publish;
+    let generation = 0;
+    const disconnect = () => {
+      generation++;
+      ready = false;
+      setPresence("connecting");
+    };
     const identify = () => {
+      const attempt = ++generation;
       ready = false;
       sent = null;
       socket.emit("identity", driverId);
       socket.timeout(5000).emit("partner-availability", { available: online }, (err: Error | null, approved: boolean) => {
-        if (disposed || err || !approved) return;
+        if (disposed || generation !== attempt) return;
+        if (err || !approved) {
+          setPresence("unavailable");
+          return;
+        }
+        setPresence(online ? "online" : "offline");
         ready = true;
         publish();
       });
     };
     if (socket.connected) identify();
     socket.on("connect", identify);
+    socket.on("disconnect", disconnect);
 
     const handleAdminAction = (data: { action: string }) => {
       if (data.action === "ping") {
@@ -109,6 +127,7 @@ export default function PartnerLiveTracker({ children }: { children: React.React
       send.current = null;
       clearInterval(heartbeat);
       socket.off("connect", identify);
+      socket.off("disconnect", disconnect);
       socket.off("admin-action", handleAdminAction);
       socket.off("new-booking", handleNewBooking);
     };
@@ -120,5 +139,9 @@ export default function PartnerLiveTracker({ children }: { children: React.React
     }
   }, [error]);
 
-  return <SetActiveRide.Provider value={setActive}>{children}</SetActiveRide.Provider>;
+  const confirmed = (presence === "online" && !online) || (presence === "offline" && online)
+    ? "connecting" : presence;
+  return <DriverPresence.Provider value={confirmed}>
+    <SetActiveRide.Provider value={setActive}>{children}</SetActiveRide.Provider>
+  </DriverPresence.Provider>;
 }

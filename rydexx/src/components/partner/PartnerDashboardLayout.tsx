@@ -52,7 +52,7 @@ export default function PartnerDashboardLayout({ children }: { children: React.R
       
       // 2. Audio Beep via Web Audio API
       try {
-        const AudioContext = window.AudioContext || (window as any).webkitAudioContext;
+        const AudioContext = window.AudioContext || (window as Window & {webkitAudioContext?: typeof window.AudioContext}).webkitAudioContext;
         if (AudioContext) {
           const ctx = new AudioContext();
           
@@ -87,7 +87,7 @@ export default function PartnerDashboardLayout({ children }: { children: React.R
   }, [pendingRequests.length]);
 
   // Do not show the layout wrapper on the active-ride map screen
-  if (pathname === "/partner/active-ride") {
+  if (pathname === "/partner" || pathname === "/partner/active-ride") {
     return <>{children}</>;
   }
 
