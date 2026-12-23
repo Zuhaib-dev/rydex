@@ -250,10 +250,10 @@ function CheckoutContent() {
   const [matchSearch, setMatchSearch] = useState<MatchUpdate>({});
   const [delayed, setDelayed] = useState(false);
   const version = useRef(0);
-  const panel = useRef<HTMLDivElement>(null);
+
 
   useEffect(() => {
-    if (status !== "idle") panel.current?.scrollIntoView({block: "start", behavior: "instant"});
+    if (status !== "idle") window.scrollTo({top: 0, behavior: "instant"});
   }, [status]);
 
   const [, setLiveBooking] = useState<{
@@ -392,7 +392,7 @@ function CheckoutContent() {
   }
 
   return (
-    <div className="min-h-dvh bg-zinc-100 px-4 pt-[max(16px,env(safe-area-inset-top))] pb-[max(28px,env(safe-area-inset-bottom))]">
+    <div className="min-h-dvh [overflow-anchor:none] bg-zinc-100 px-4 pt-[max(16px,env(safe-area-inset-top))] pb-[max(28px,env(safe-area-inset-bottom))]">
 
       {/* subtle dot grid */}
       <div className="fixed inset-0 pointer-events-none"
@@ -406,7 +406,7 @@ function CheckoutContent() {
           initial={{ opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
-          className="mb-10"
+          className={status === "idle" ? "mb-10" : "mb-4"}
         >
           <button
             onClick={() => router.back()}
@@ -578,8 +578,6 @@ function CheckoutContent() {
 
           {/* ══ RIGHT — STATUS PANEL ══ */}
           <motion.div
-            ref={panel}
-            layout
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.14, duration: 0.5, ease: [0.22, 1, 0.36, 1], layout: { type: "spring", stiffness: 300, damping: 30 } }}
