@@ -1,25 +1,36 @@
 "use client";
 
 import { useSession, signOut } from "next-auth/react";
-import { useEffect, useRef } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import toast from "react-hot-toast";
 import { mutate } from "swr";
 import { triggerHapticFeedback, playNotificationSound } from "@/lib/chatEffects";
 import { getSocket } from "@/lib/socket";
-import { usePathname } from "next/navigation";
+
 import { cadence, gpsPoint, separation, usableFix, type Point } from "@/lib/gps";
 import { useDriverAvailability } from "@/hooks/useDriverAvailability";
 import { useSharedLocation } from "@/hooks/useSharedLocation";
+
+const SetActiveRide = createContext<(value: boolean) => void>(() => {});
+
+export function useActiveRideTracking(active: boolean) {
+  const setActive = useContext(SetActiveRide);
+  useEffect(() => {
+    if (!active) return;
+    setActive(true);
+    return () => setActive(false);
+  }, [active, setActive]);
+}
 
 /**
  * Keeps partner GPS + availability synced on every partner route.
  * Mount via app/partner/layout.tsx (not only the home dashboard).
  */
-export default function PartnerLiveTracker() {
+export default function PartnerLiveTracker({ children }: { children: React.ReactNode }) {
   const { data: session, status } = useSession();
   const driverId = status === "authenticated" && session.user.role === "partner" ? session.user.id : undefined;
   const { online } = useDriverAvailability(driverId);
-  const active = usePathname() === "/partner/active-ride";
+  const [active, setActive] = useState(false);
   const { position, error, speedKmh, headingDegrees } = useSharedLocation(Boolean(driverId && (online || active)));
   const latest = useRef({ position, speedKmh, headingDegrees });
   const send = useRef<(() => void) | null>(null);
@@ -109,5 +120,5 @@ export default function PartnerLiveTracker() {
     }
   }, [error]);
 
-  return null;
+  return <SetActiveRide.Provider value={setActive}>{children}</SetActiveRide.Provider>;
 }

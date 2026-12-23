@@ -167,7 +167,6 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
         return;
       }
 
-      const now = new Date();
       const updateFields: Record<string, any> = {
         socketId: socket.id,
         isOnline: true,
@@ -473,36 +472,44 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
       io.to(`booking-${data.rideId}`).emit("chat-read", { ...data, sender });
     });
 
-    socket.on("partner-availability", async (payload, ack) => {
+    // Preserve toggle order even when a previous database write is still pending.
+    let changes = Promise.resolve();
+    socket.on("partner-availability", (payload, ack) => {
       if (!socket.userId || typeof payload?.available !== "boolean") return;
-      const { available } = payload;
+      const driverId = socket.userId;
+      changes = changes.then(async () => {
+        const { available } = payload;
 
-      const partner = await User.findOne({
-        _id: socket.userId,
-        role: "partner",
-        partnerStatus: "approved",
-        isPartnerBlocked: { $ne: true },
-      }).select("_id location").lean();
-      if (!partner) { if (typeof ack === "function") ack(false); return; }
+        const partner = await User.findOne({
+          _id: driverId,
+          role: "partner",
+          partnerStatus: "approved",
+          isPartnerBlocked: { $ne: true },
+        }).select("_id location").lean();
+        if (!partner) { if (typeof ack === "function") ack(false); return; }
 
-      const isAvailable = Boolean(available);
+        const isAvailable = Boolean(available);
 
-      if (isAvailable) {
-        await redisPub.set(`presence:driver:${socket.userId}`, "online", "EX", 60);
-      } else {
-        await redisPub.del(`presence:driver:${socket.userId}`);
-        await redisPub.zrem("driver:locations:active", socket.userId);
-      }
-
-      await User.updateOne(
-        { _id: socket.userId },
-        {
-          isPartnerAvailable: isAvailable,
-          isOnline: isAvailable,
+        if (isAvailable) {
+          await redisPub.set(`presence:driver:${driverId}`, "online", "EX", 60);
+        } else {
+          await redisPub.del(`presence:driver:${driverId}`);
+          await redisPub.zrem("driver:locations:active", driverId);
         }
-      );
-      if (typeof ack === "function") ack(true);
-      notifyNearby("availability", partner.location?.coordinates);
+
+        await User.updateOne(
+          { _id: driverId },
+          {
+            isPartnerAvailable: isAvailable,
+            isOnline: isAvailable,
+          }
+        );
+        if (typeof ack === "function") ack(true);
+        notifyNearby("availability", partner.location?.coordinates);
+      }).catch(() => {
+        console.warn("[tracking] Unable to change availability");
+        if (typeof ack === "function") ack(false);
+      });
     });
 
     socket.on("disconnect", async () => {

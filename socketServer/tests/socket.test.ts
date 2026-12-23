@@ -174,6 +174,9 @@ describe("WebSocket Realtime Integration Tests", () => {
       role: "partner", partnerStatus: "approved", isOnline: true, isPartnerAvailable: true});
     const client = authenticatedSocket(String(driver._id));
     try {
+      client.emit("partner-availability", {available: true});
+      client.emit("partner-availability", {available: false});
+      client.emit("partner-availability", {available: true});
       expect(await client.timeout(2500).emitWithAck("partner-availability", {available: false})).toBe(true);
       client.emit("identity", String(driver._id));
       await new Promise(done => setTimeout(done, 150));

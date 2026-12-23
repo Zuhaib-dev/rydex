@@ -29,6 +29,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { IUser } from "@/models/user.model";
 import { IVehicle } from "@/models/vehicle.model";
 import RideChat from "@/components/RideChat";
+import { useActiveRideTracking } from "@/components/partner/PartnerLiveTracker";
 import { useSharedLocation } from "@/hooks/useSharedLocation";
 
 const LiveRideMap = dynamic(() => import("@/components/LiveTrackingMap"), {
@@ -303,7 +304,9 @@ export default function DriverRidePage() {
   }, []);
 
   /* ── GPS — only for active rides, uses shared location to avoid throttling ── */
-  const { position: rawPosition, speedKmh, headingDegrees } = useSharedLocation();
+  const tracking = Boolean(booking?._id && ["confirmed", "arriving", "arrived", "started"].includes(booking.status));
+  useActiveRideTracking(tracking);
+  const { position: rawPosition, speedKmh, headingDegrees } = useSharedLocation(tracking);
   const [now, setNow] = useState(0);
   const lastDeviation = useRef(0);
   useEffect(() => {
@@ -332,7 +335,6 @@ export default function DriverRidePage() {
     onToast: (t) => setRealtimeToast({ ...t, id: Date.now() }),
     onReconnect: () => {
       fetchActiveBooking(true);
-
     },
     onStatusChange: (nextStatus) => {
       if (nextStatus === "started") {

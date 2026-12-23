@@ -20,7 +20,6 @@ import {
   Fuel,
   Gauge,
   CircleDot,
-  Crosshair,
   ArrowRight,
 } from "lucide-react";
 
@@ -136,8 +135,7 @@ function OperatorHeader() {
             {name}.
           </h1>
           <p className="serif italic text-[18px] mt-3 max-w-xl text-foreground/80">
-            Partner Dashboard — your account is{" "}
-            <span className="bg-signal text-bone px-1.5">approved</span> and ready to receive rides.
+            Partner dashboard
           </p>
         </div>
         <div className="hairline bg-background p-4 min-w-[260px]">

@@ -8,12 +8,11 @@ export default function PartnerLayout({
   children: React.ReactNode;
 }) {
   return (
-    <>
-      <PartnerLiveTracker />
+    <PartnerLiveTracker>
       <PartnerActiveRideResume />
       <PartnerDashboardLayout>
         {children}
       </PartnerDashboardLayout>
-    </>
+    </PartnerLiveTracker>
   );
 }
