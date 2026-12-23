@@ -351,6 +351,7 @@ export default function LiveRideMap({
       signal: ac.signal,
       vehicleType,
     }).then((r) => {
+      if (ac.signal.aborted) return;
       setBaselineRoute(r);
       setRoutePD(r ? routeToGeoJSON(r.geometry) : null);
     });
@@ -492,7 +493,7 @@ export default function LiveRideMap({
   };
 
   return (
-    <div className="relative h-full w-full bg-[#0c0f14]">
+    <div className="relative h-full w-full bg-[#0c0f14]" style={{ containerType: isDriver ? "size" : undefined }}>
       {!OLA_MAPS_API_KEY && (
         <div className="absolute inset-0 z-20 flex items-center justify-center bg-zinc-950 text-sm text-white/50">
           Ola Maps API Key missing
@@ -634,7 +635,7 @@ export default function LiveRideMap({
 
       {/* Floating turn-by-turn Navigation Panel */}
       {showNavHUD && (
-        <div className="absolute top-[max(12px,env(safe-area-inset-top))] left-3 right-3 md:left-6 md:right-auto md:w-[360px] bg-zinc-950/95 border border-zinc-800 text-white p-3 rounded-2xl shadow-xl z-50 flex flex-col gap-2">
+        <div className="absolute [@container(height<210px)]:hidden top-[max(12px,env(safe-area-inset-top))] left-3 right-3 md:left-6 md:right-auto md:w-[360px] bg-zinc-950/95 border border-zinc-800 text-white p-3 rounded-2xl shadow-xl z-50 flex flex-col gap-2">
           <div className="flex items-center gap-4">
             <div className="p-3 bg-zinc-900 border border-zinc-800 rounded-2xl shrink-0">
               {activeNextTurnStep ? getTurnIcon(activeNextTurnStep.type) : <ArrowUp className="h-6 w-6 text-landing-accent" />}
@@ -771,7 +772,7 @@ export default function LiveRideMap({
             </button>
           )}
 
-          {!showNavHUD && <div 
+          {!showNavHUD && <div
             className={`flex flex-col items-center justify-center w-16 h-16 rounded-full border-4 shadow-2xl backdrop-blur-xl transition-colors duration-500 ${
               currentSpeed > 60 
                 ? "bg-red-500/10 border-red-500 shadow-[0_0_20px_rgba(239,68,68,0.3)] text-red-50" 

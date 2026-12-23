@@ -166,6 +166,15 @@ function getPaymentSummary(ride: Pick<IBooking, "paymentMethod" | "paymentStatus
   return { label: "Payment choice pending", cls: "bg-zinc-100 text-zinc-700" };
 }
 
+// Silent booking refreshes return new objects even when the route is unchanged.
+function useMapPoint(point: IBooking["pickupLocation"]) {
+  const [lng, lat] = point?.coordinates ?? [];
+  return useMemo<[number, number] | null>(
+    () => lat == null || lng == null ? null : [lat, lng],
+    [lat, lng],
+  );
+}
+
 const TERMINAL = ["completed", "cancelled", "rejected", "expired"];
 
 
@@ -174,8 +183,8 @@ export default function DriverRidePage() {
   const [booking, setBooking] = useState<IBooking | null>(null);
   const [fetchDone, setFetchDone] = useState(false);
   const [mockPosition, setDriverPos] = useState<[number, number] | null>(null);
-  const [pickupPos, setPickupPos] = useState<[number, number] | null>(null);
-  const [dropPos, setDropPos] = useState<[number, number] | null>(null);
+  const pickupPos = useMapPoint(booking?.pickupLocation);
+  const dropPos = useMapPoint(booking?.dropLocation);
   const [statsPhase,setStatsPhase] = useState<string>();
   const [etaToPickup, setEtaToPickup] = useState(0);
   const [etaToDrop, setEtaToDrop] = useState(0);
@@ -232,18 +241,6 @@ export default function DriverRidePage() {
             data.user = existing.user;
           }
           setBooking(data);
-          if (data.pickupLocation?.coordinates) {
-            setPickupPos([
-              data.pickupLocation.coordinates[1],
-              data.pickupLocation.coordinates[0],
-            ]);
-          }
-          if (data.dropLocation?.coordinates) {
-            setDropPos([
-              data.dropLocation.coordinates[1],
-              data.dropLocation.coordinates[0],
-            ]);
-          }
         } else {
           setBooking(null);
         }
