@@ -1,15 +1,18 @@
 "use client";
 
 import { useEffect, useState, useRef } from "react";
-import Map, { Marker, Source, Layer, useMap } from "react-map-gl/maplibre";
+import Map, { type MarkerDragEvent, Marker, Source, Layer, useMap } from "react-map-gl/maplibre";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { motion, AnimatePresence } from "framer-motion";
 import { MapPin, Navigation2, Plus, Minus } from "lucide-react";
 
-import { getMapProps, MAP_PROVIDER, OLA_MAPS_API_KEY } from "@/lib/mapConfig";
-import { sortKashmirResultsFirst, KASHMIR_CENTER_LAT, KASHMIR_CENTER_LNG, KASHMIR_RADIUS_METERS } from "@/lib/kashmirBias";
+import { getMapProps, OLA_MAPS_API_KEY } from "@/lib/mapConfig";
+import { VehicleGlyph } from "./ride/RideMapMarkers";
+import type { VehicleArea } from "@/lib/matching/preview";
 
 type Props = {
+  areas?: VehicleArea[];
+  vehicleType?: string;
   pickup: string;
   drop: string;
   /** When set, skip geocoding and use these coords [lat, lng] */
@@ -97,36 +100,18 @@ export default function RouteMap({
   drop,
   pickupCoord,
   dropCoord,
+  areas = [], vehicleType,
   previewMode = false,
   onDistance,
   onChange,
 }: Props) {
   const [p1,    setP1]    = useState<[number, number] | null>(null);
   const [p2,    setP2]    = useState<[number, number] | null>(null);
-  const [route, setRoute] = useState<any>(null);
+  const [route, setRoute] = useState<GeoJSON.Feature<GeoJSON.LineString> | null>(null);
   const [ready, setReady] = useState(false);
   const [km,    setKm]    = useState<number | null>(null);
 
-  const geocode = async (q: string): Promise<[number, number] | null> => {
-    if (!OLA_MAPS_API_KEY) return null;
-    try {
-      const r = await fetch(`https://api.olamaps.io/places/v1/autocomplete?input=${encodeURIComponent(q)}&api_key=${OLA_MAPS_API_KEY}&location=${KASHMIR_CENTER_LAT},${KASHMIR_CENTER_LNG}&radius=${KASHMIR_RADIUS_METERS}`);
-      const d = await r.json();
-      const predictions: { name: string; lat: number; lon: number }[] = d.predictions.map((p: any) => ({
-        name: p.description as string,
-        lat: p.geometry?.location?.lat as number,
-        lon: p.geometry?.location?.lng as number,
-      })).filter((p: any) => p.lat && p.lon);
-
-      if (!predictions.length) return null;
-      const sorted = sortKashmirResultsFirst(predictions);
-      
-      return [sorted[0].lat, sorted[0].lon];
-    } catch {
-      return null;
-    }
-  };
-
+  const routeRequest = useRef<AbortController | null>(null);
   const reverseGeocode = async (lat: number, lon: number): Promise<string> => {
     if (!OLA_MAPS_API_KEY) return "";
     try {
@@ -140,10 +125,13 @@ export default function RouteMap({
   };
 
   const loadRoute = async (a: [number, number], b: [number, number]) => {
+    routeRequest.current?.abort();
+    const controller = new AbortController();
+    routeRequest.current = controller;
     try {
-      const r = await fetch(`/api/routing/directions?start=${a[0]},${a[1]}&end=${b[0]},${b[1]}`);
+      const r = await fetch(`/api/routing/directions?start=${a[0]},${a[1]}&end=${b[0]},${b[1]}`, {signal: controller.signal});
       const d = await r.json();
-      if (d.error) return;
+      if (controller.signal.aborted || d.error) return;
       
       setRoute({
         type: "Feature",
@@ -154,14 +142,18 @@ export default function RouteMap({
       setKm(d.distanceKm);
       onDistance?.(d.distanceKm);
     } catch (err) {
-      console.warn("Ola Maps Route failed", err);
+      if (!controller.signal.aborted) console.warn("Ola Maps Route failed", err);
     }
   };
 
   useEffect(() => {
-    setReady(false);
-    setRoute(null);
+    let disposed = false;
     (async () => {
+      await Promise.resolve();
+      if (disposed) return;
+      setReady(false);
+      setRoute(null);
+      setKm(null);
       const a = pickupCoord ?? null;
       const b = dropCoord ?? null;
 
@@ -179,6 +171,7 @@ export default function RouteMap({
       }
       setP2(b);
       await loadRoute(a, b);
+      if (disposed) return;
       setReady(true);
 
       if (a) {
@@ -193,11 +186,15 @@ export default function RouteMap({
         }
       }
     })();
+    return () => {
+      disposed = true;
+      routeRequest.current?.abort();
+    };
   }, [pickupCoord?.[0], pickupCoord?.[1], dropCoord?.[0], dropCoord?.[1]]);
 
   const onDragPickup = previewMode
     ? undefined
-    : async (e: any) => {
+    : async (e: MarkerDragEvent) => {
     const lngLat = e.lngLat;
     const lat = lngLat.lat;
     const lon = lngLat.lng;
@@ -210,7 +207,7 @@ export default function RouteMap({
 
   const onDragDrop = previewMode
     ? undefined
-    : async (e: any) => {
+    : async (e: MarkerDragEvent) => {
     const lngLat = e.lngLat;
     const lat = lngLat.lat;
     const lon = lngLat.lng;
@@ -243,6 +240,15 @@ export default function RouteMap({
 
         {p1 && !p2 && <RecenterMap p1={p1} />}
         {p1 && p2 && <FitBounds p1={p1} p2={p2} />}
+
+        {areas.map(({latitude, longitude, count}) => (
+          <Marker key={latitude + "," + longitude} latitude={latitude} longitude={longitude} anchor="center">
+            <div className="relative grid h-9 w-9 place-items-center rounded-full border border-white bg-white/85 shadow-md pointer-events-none">
+              <VehicleGlyph vehicleType={vehicleType} size={18} color="#047857" />
+              {count > 1 && <span className="absolute -right-2 -top-1 rounded-full bg-emerald-800 px-1.5 text-[10px] font-bold text-white">{count}</span>}
+            </div>
+          </Marker>
+        ))}
 
         {p1 && (
           <Marker
@@ -304,6 +310,12 @@ export default function RouteMap({
 
         <ZoomControlsWrapper />
       </Map>
+
+      {areas.length > 0 && (
+        <span className="absolute right-4 top-24 pointer-events-none rounded-xl bg-white/95 px-3 py-2 text-[11px] font-semibold text-zinc-700 shadow">
+          Approximate vehicle locations
+        </span>
+      )}
 
       {/* ── LOADING OVERLAY ── */}
       <AnimatePresence>

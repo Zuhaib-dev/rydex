@@ -3,9 +3,12 @@
 import { useEffect, useState } from "react";
 import { getSocket } from "@/lib/socket";
 
+import type { VehicleArea } from "@/lib/matching/preview";
+
 type Availability<T> = {
   key: string;
   vehicles: T[];
+  areas?: VehicleArea[];
   nearbyCount: number;
   searchRadiusKm: number | null;
   error?: boolean;
@@ -89,6 +92,7 @@ export function useNearbyVehicles<T>(latitude: number, longitude: number, vehicl
 
   const current = enabled && result?.key === key ? result : null;
   return {
+    areas: current?.areas ?? [],
     vehicles: current?.vehicles ?? [], nearbyCount: current?.nearbyCount ?? 0,
     searchRadiusKm: current?.searchRadiusKm, availabilityError: current?.error,
     loading: enabled && !current, refreshingAvailability: refreshing && Boolean(current),

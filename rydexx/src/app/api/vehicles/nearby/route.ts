@@ -1,9 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import connectDb from "@/lib/db";
-import {
-  countEligiblePartners,
-  findClosestEligiblePartner,
-} from "@/lib/matching/findPartner";
+import { findPartnerWithRadiusExpansion } from "@/lib/matching/findPartner";
+import { vehicleAreas } from "@/lib/matching/preview";
 import {
   MATCH_RADIUS_TIERS_METERS,
   radiusKm,
@@ -38,46 +36,18 @@ export async function POST(req: NextRequest) {
     const pickupCoordinates: LngLat = [longitude, latitude];
     const resolvedType = vehicleType || "car";
 
-    let radiusMeters: number = MATCH_RADIUS_TIERS_METERS[0];
-    let nearbyCount = 0;
-
-    for (const tier of MATCH_RADIUS_TIERS_METERS) {
-      nearbyCount = await countEligiblePartners(
-        pickupCoordinates,
-        resolvedType,
-        tier,
-      );
-      if (nearbyCount > 0) {
-        radiusMeters = tier;
-        break;
-      }
-    }
-
-    if (!nearbyCount) {
+    const points: LngLat[] = [];
+    const result = await findPartnerWithRadiusExpansion({
+      pickupCoordinates, vehicleType: resolvedType, skipLock: true,
+      collectPreview: coords => points.push(coords),
+    });
+    if (!result) {
       return NextResponse.json({
-        success: true,
-        vehicles: [],
-        nearbyCount: 0,
+        success: true, vehicles: [], nearbyCount: 0, areas: [],
         searchRadiusKm: radiusKm(MATCH_RADIUS_TIERS_METERS[MATCH_RADIUS_TIERS_METERS.length - 1]),
       });
     }
-
-    const nearest = await findClosestEligiblePartner({
-      pickupCoordinates,
-      vehicleType: resolvedType,
-      excludePartnerIds: [],
-      radiusMeters,
-      skipLock: true,
-    });
-
-    if (!nearest) {
-      return NextResponse.json({
-        success: true,
-        vehicles: [],
-        nearbyCount: 0,
-        searchRadiusKm: radiusKm(radiusMeters),
-      });
-    }
+    const { match: nearest, radiusMeters } = result;
 
     const vehicle = await Vehicle.findOne({
       _id: nearest.vehicleId, owner: nearest.partnerId, status: "approved",
@@ -92,7 +62,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       success: true,
       vehicles: enriched,
-      nearbyCount,
+      nearbyCount: vehicle ? points.length : 0,
+      areas: vehicle ? vehicleAreas(points) : [],
       searchRadiusKm: radiusKm(radiusMeters),
 
     });

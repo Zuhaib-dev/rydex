@@ -151,7 +151,7 @@ function SearchContent() {
   const hasPickupCoordinates = Number.isFinite(pickupLat) && Number.isFinite(pickupLng) && pickupLat !== 0;
   const hasRouteCoordinates = hasPickupCoordinates && Number.isFinite(dropLat) && Number.isFinite(dropLng) && dropLat !== 0;
 
-  const { vehicles, nearbyCount, searchRadiusKm, availabilityError, loading, refreshingAvailability } =
+  const { areas, vehicles, nearbyCount, searchRadiusKm, availabilityError, loading, refreshingAvailability } =
     useNearbyVehicles<NearbyVehicle>(pickupLat, pickupLng, selectedType, hasPickupCoordinates);
 
   // Autocomplete Geocoding lookup
@@ -674,6 +674,8 @@ function SearchContent() {
             drop={drop}
             pickupCoord={hasPickupCoordinates ? [pickupLat, pickupLng] : null}
             dropCoord={hasRouteCoordinates ? [dropLat, dropLng] : null}
+            areas={areas}
+            vehicleType={selectedType}
             previewMode
             onDistance={setKm}
             onChange={(p, d) => {

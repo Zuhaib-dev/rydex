@@ -44,6 +44,7 @@ type FindOptions = {
   expandRadius?: boolean;
   /** When true, skips distributed locking (for read-only preview searches) */
   skipLock?: boolean;
+  collectPreview?: (coords: LngLat) => void;
 };
 
 async function getBusyPartnerIds(candidateIds: mongoose.Types.ObjectId[]) {
@@ -111,62 +112,30 @@ type RedisGeoResult<T> = {
 async function getNearbyIdsFromRedis(
   pickupCoordinates: LngLat,
   radiusMeters: number,
-  withDist: true
-): Promise<RedisGeoResult<Map<string, number>>>;
-async function getNearbyIdsFromRedis(
-  pickupCoordinates: LngLat,
-  radiusMeters: number,
-  withDist: false
-): Promise<RedisGeoResult<string[]>>;
-async function getNearbyIdsFromRedis(
-  pickupCoordinates: LngLat,
-  radiusMeters: number,
-  withDist: boolean
-): Promise<RedisGeoResult<Map<string, number>> | RedisGeoResult<string[]>> {
+): Promise<RedisGeoResult<Map<string, number>>> {
   try {
     const redis = getRedisClient();
-
-    if (withDist) {
-      const results = (await redis.geosearch(
-        "driver:locations:active",
-        "FROMLONLAT",
-        pickupCoordinates[0],
-        pickupCoordinates[1],
-        "BYRADIUS",
-        radiusMeters,
-        "m",
-        "ASC",
-        "WITHDIST"
-      )) as Array<[string, string]> | null;
-
-      const map = new Map<string, number>();
-      if (results) {
-        for (const [id, dist] of results) {
-          map.set(id, parseFloat(dist));
-        }
+    const results = (await redis.geosearch(
+      "driver:locations:active",
+      "FROMLONLAT",
+      pickupCoordinates[0],
+      pickupCoordinates[1],
+      "BYRADIUS",
+      radiusMeters,
+      "m",
+      "ASC",
+      "WITHDIST"
+    )) as Array<[string, string]> | null;
+    const map = new Map<string, number>();
+    if (results) {
+      for (const [id, dist] of results) {
+        map.set(id, parseFloat(dist));
       }
-      return { success: true, data: map };
-    } else {
-      const results = (await redis.geosearch(
-        "driver:locations:active",
-        "FROMLONLAT",
-        pickupCoordinates[0],
-        pickupCoordinates[1],
-        "BYRADIUS",
-        radiusMeters,
-        "m",
-        "ASC"
-      )) as string[] | null;
-
-      return { success: true, data: results || [] };
     }
+    return { success: true, data: map };
   } catch (err) {
     console.warn("[findPartner] Redis GeoSearch failed, will use MongoDB fallback:", err);
-    if (withDist) {
-      return { success: false, data: new Map<string, number>() } as RedisGeoResult<Map<string, number>>;
-    } else {
-      return { success: false, data: [] as string[] } as RedisGeoResult<string[]>;
-    }
+    return { success: false, data: new Map() };
   }
 }
 
@@ -226,7 +195,7 @@ export async function findClosestEligiblePartner(
   let nearbyDriverIds: string[];
   let driverGeoMap = new Map<string, number>();
 
-  const redisResult = await getNearbyIdsFromRedis(pickupCoordinates, radiusMeters, true);
+  const redisResult = await getNearbyIdsFromRedis(pickupCoordinates, radiusMeters);
 
   if (redisResult.success) {
     // Redis fast-path succeeded
@@ -306,6 +275,7 @@ export async function findClosestEligiblePartner(
   }
 
   // --- Step 5: Pick first available, non-busy partner with a vehicle and optional lock ---
+  let first: MatchedPartner | null = null;
   for (const partner of sortedPartners) {
     const pid = String(partner._id);
     if (busyIds.has(pid)) continue;
@@ -314,7 +284,11 @@ export async function findClosestEligiblePartner(
     if (!vehicle || String(vehicle._id) !== String(partner.activeVehicleId)) continue;
 
     const coords = partner.location?.coordinates as LngLat | undefined;
-    if (!coords?.length) continue;
+    if (coords?.length !== 2 || !coords.every(Number.isFinite)) continue;
+    if (options.skipLock && options.collectPreview) {
+      options.collectPreview(coords);
+      if (first) continue;
+    }
 
     const straightMeters =
       driverGeoMap.get(pid) ?? estimateRoadDistanceMeters(pickupCoordinates, coords);
@@ -336,7 +310,7 @@ export async function findClosestEligiblePartner(
       }
     }
 
-    return {
+    first = {
       partnerId: pid,
       vehicleId: String(vehicle._id),
       mobileNumber: partner.mobileNumber || "",
@@ -347,9 +321,10 @@ export async function findClosestEligiblePartner(
       etaMinutes: estimatePickupEtaMinutes(roadMeters, vehicleType),
       vehicleType,
     };
+    if (!options.skipLock || !options.collectPreview) return first;
   }
 
-  return null;
+  return first;
 }
 
 /** Try each radius tier until a partner is found */
@@ -373,66 +348,4 @@ export async function findPartnerWithRadiusExpansion(
   }
 
   return null;
-}
-
-/** Count eligible partners at a radius (for UI preview) */
-export async function countEligiblePartners(
-  pickupCoordinates: LngLat,
-  vehicleType: string,
-  radiusMeters: number,
-): Promise<number> {
-  // Try Redis first
-  const redisResult = await getNearbyIdsFromRedis(pickupCoordinates, radiusMeters, false);
-
-  let candidateIds: string[];
-
-  if (redisResult.success) {
-    candidateIds = redisResult.data;
-  } else {
-    // Redis unavailable — fall back to MongoDB $near
-    console.log("[countEligiblePartners] Using MongoDB $near fallback");
-    candidateIds = await getNearbyIdsFromMongo(pickupCoordinates, radiusMeters, []);
-  }
-
-  if (candidateIds.length === 0) return 0;
-
-  const candidateObjectIds = candidateIds.map((id) => new mongoose.Types.ObjectId(id));
-  const locationCutoff = new Date(Date.now() - MATCH_LOCATION_MAX_AGE_MS);
-
-  const partners = await User.find({
-    _id: { $in: candidateObjectIds },
-    role: "partner",
-    isOnline: true,
-    isPartnerAvailable: { $ne: false },
-    partnerStatus: "approved",
-    isPartnerBlocked: { $ne: true },
-    lastLocationAt: { $gte: locationCutoff },
-  })
-    .select("_id activeVehicleId")
-    .lean();
-
-  if (!partners.length) return 0;
-
-  const partnerIds = partners.map((p) => p._id as mongoose.Types.ObjectId);
-  const busyIds = await getBusyPartnerIds(partnerIds);
-
-  const activeVehicleIds = partners
-    .map((p) => p.activeVehicleId)
-    .filter(Boolean);
-
-  const vehicles = await Vehicle.find({
-    _id: { $in: activeVehicleIds },
-    owner: { $in: partnerIds },
-    status: "approved",
-    isActive: true,
-    type: vehicleType,
-  })
-    .select("owner")
-    .lean();
-
-  const ownersWithVehicle = new Set(vehicles.map((v) => String(v.owner)));
-
-  return partners.filter(
-    (p) => !busyIds.has(String(p._id)) && ownersWithVehicle.has(String(p._id)),
-  ).length;
 }
