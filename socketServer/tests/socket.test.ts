@@ -657,6 +657,31 @@ describe("WebSocket Realtime Integration Tests", () => {
     });
   });
 
+  it("checks database and Redis readiness separately from liveness", async () => {
+    const clients = await import("../src/services/redis.js");
+    const redis = [clients.redisPub,clients.redisSub,clients.socketPub,clients.socketSub];
+    const originals = redis.map(client => Object.getOwnPropertyDescriptor(client,"status"));
+    const ping = vi.spyOn(clients.redisPub,"ping").mockResolvedValue("PONG");
+    try {
+      for (const client of redis) Object.defineProperty(client,"status",{value:"ready",configurable:true});
+      const checks = await Promise.all([fetch(socketUrl()+"/ready"),fetch(socketUrl()+"/ready")]);
+      expect(checks.map(r => r.status)).toEqual([200,200]);
+      expect(ping).toHaveBeenCalledTimes(1);
+      await new Promise(resolve => setTimeout(resolve,2100));
+      ping.mockRejectedValueOnce(new Error("private connection error"));
+      const failed = await fetch(socketUrl()+"/ready");
+      expect(failed.status).toBe(503);
+      expect(await failed.json()).toEqual({ready:false});
+      expect((await fetch(socketUrl()+"/health")).status).toBe(200);
+    } finally {
+      ping.mockRestore();
+      redis.forEach((client,i) => {
+        if (originals[i]) Object.defineProperty(client,"status",originals[i]!);
+        else Reflect.deleteProperty(client,"status");
+      });
+    }
+  });
+
   it("preserves other workers' active drivers when a worker starts", async () => {
     const {connectDatabase} = await import("../src/services/db.js");
     const {redisPub} = await import("../src/services/redis.js");

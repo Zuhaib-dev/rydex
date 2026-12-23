@@ -3,6 +3,7 @@
 import { startTracing } from "./src/tracing.js";
 startTracing();
 
+import mongoose from "mongoose";
 import express, { Request, Response } from "express";
 import http from "http";
 import dotenv from "dotenv";
@@ -66,8 +67,10 @@ const io = new Server(server, {
 });
 
 // Configure Socket.IO Redis Adapter for horizontal scalability
+let adapterReady = false;
 try {
   io.adapter(createAdapter(socketPub, socketSub));
+  adapterReady = true;
   console.log("Socket.IO Redis Adapter configured successfully.");
 } catch (error) {
   console.error("Failed to configure Socket.IO Redis Adapter:", error);
@@ -88,6 +91,35 @@ app.get("/", (req: Request, res: Response) => {
 
 app.get("/health", (req: Request, res: Response) => {
   res.json({ success: true, clientsCount: io.engine.clientsCount });
+});
+
+// Keep /health as liveness. Share probes so monitoring bursts cannot fan out
+// into a database request per caller.
+let probe: Promise<boolean> | undefined;
+async function checkDependencies() {
+  const db = mongoose.connection.db;
+  if (!db || mongoose.connection.readyState !== 1 || !adapterReady ||
+      [redisPub, redisSub, socketPub, socketSub].some(client => client.status !== "ready")) return false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.all([db.command({ping:1}, {timeoutMS:1500}), redisPub.ping()])
+        .then(([mongo, redis]) => mongo.ok === 1 && redis === "PONG"),
+      new Promise<boolean>(resolve => {timer = setTimeout(() => resolve(false), 2000);}),
+    ]);
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+app.get("/ready", async (_req: Request, res: Response) => {
+  probe ??= checkDependencies().finally(() => {
+    setTimeout(() => {probe = undefined;}, 2000).unref();
+  });
+  const ready = await probe;
+  res.set("Cache-Control", "no-store").status(ready ? 200 : 503).json({ready});
 });
 
 // Secure endpoint to broadcast to admins
