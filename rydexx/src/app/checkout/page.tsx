@@ -12,7 +12,7 @@ import { Suspense, useState, useEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useBookingRealtime } from "@/hooks/useBookingRealtime";
 import MatchingStatusBanner from "@/components/matching/MatchingStatusBanner";
-import { useBookingSnapshot } from "@/hooks/useBookingSnapshot";
+import { useBookingSnapshot, type ClientBookingSnapshot } from "@/hooks/useBookingSnapshot";
 import dynamic from "next/dynamic";
 
 const FrozenRouteMap = dynamic(
@@ -34,13 +34,14 @@ function MapSkeleton() {
   );
 }
 
-type VehicleIconMap = Record<string, any>;
+type GatewayWindow = Window & { Razorpay?: new (options: object) => { open(): void } };
+type VehicleIconMap = Record<string, typeof Bike>;
 const VEHICLE_ICONS: VehicleIconMap = {
   bike: Bike, auto: Car, car: Car, loading: Truck, truck: Truck,
 };
 
 type Status =
-  | "idle" | "requested" | "awaiting_payment"
+  | "idle" | "scheduled" | "requested" | "awaiting_payment"
   | "rejected" | "expired" | "cancelled"
   | "payment" | "confirmed";
 
@@ -50,9 +51,12 @@ function CheckoutContent() {
 
   const quoteId = params.get("quoteId");
   const mobileNumber = params.get("mobileNumber") || "";
-  const { snapshot, loading: quoteLoading, error: quoteError } =
+  const resumeId = params.get("bookingId");
+  const [savedRide, setSavedRide] = useState<ClientBookingSnapshot | null>(null);
+  const { snapshot: quote, loading: quoteLoading, error: quoteError } =
     useBookingSnapshot(quoteId);
 
+  const snapshot = savedRide ?? quote;
   const pickup = snapshot?.pickupAddress ?? "Pickup";
   const drop = snapshot?.dropAddress ?? "Drop";
   const vehicle = snapshot?.vehicleType ?? "car";
@@ -89,7 +93,9 @@ function CheckoutContent() {
       const data = await res.json();
       if (data.success) {
         setBookingId(data.booking._id);
-        setStatus("requested");
+        setStatus(data.booking.status);
+        if (data.booking.status === "scheduled") router.replace(`/checkout?bookingId=${data.booking._id}`);
+        if (["confirmed", "arriving", "arrived", "started", "completed"].includes(data.booking.status)) router.replace(`/ride/${data.booking._id}`);
       } else alert(data.message || "Booking failed");
     } catch {
       alert("Something went wrong");
@@ -106,7 +112,7 @@ function CheckoutContent() {
       return;
     }
 
-    if ((window as any).Razorpay) {
+    if ((window as GatewayWindow).Razorpay) {
       resolve(true);
       return;
     }
@@ -141,7 +147,7 @@ function CheckoutContent() {
 
       if(data.success){
         window.location.href = `/ride/${bookingId}`;
-      }
+      } else alert(data.message || "Payment failed");
 
       return;
     }
@@ -184,6 +190,7 @@ function CheckoutContent() {
     });
 
     const orderData = await orderRes.json();
+    if (!orderRes.ok || !orderData.orderId) return alert(orderData.message || "Unable to create order");
 
     const options = {
       key: process.env.NEXT_PUBLIC_RAZORPAY_KEY,
@@ -193,7 +200,7 @@ function CheckoutContent() {
       description: "Ride Payment",
       order_id: orderData.orderId,
 
-      handler: async function (response:any) {
+      handler: async function (response: Record<string, string>) {
 
         const verify = await fetch("/api/payment/verify",{
           method:"POST",
@@ -208,12 +215,14 @@ function CheckoutContent() {
 
         if(verifyData.success){
           window.location.href = `/ride/${bookingId}`;
-        }
+        } else alert(verifyData.message || "Payment verification pending");
 
       }
     };
 
-    const paymentObject = new (window as any).Razorpay(options);
+    const Gateway = (window as GatewayWindow).Razorpay;
+    if (!Gateway) return alert("Payment service unavailable");
+    const paymentObject = new Gateway(options);
     paymentObject.open();
 
   }
@@ -231,7 +240,8 @@ function CheckoutContent() {
   /* ── CANCEL ── */
   const handleCancelBooking = async () => {
     if (!bookingId) return;
-    await fetch(`/api/booking/${bookingId}/cancel`, { method: "POST" });
+    const result = await fetch(`/api/booking/${bookingId}/cancel`, { method: "POST" });
+    if (!result.ok) return alert("Could not cancel. Refresh to check ride status.");
     setStatus("cancelled");
   };
 
@@ -251,38 +261,13 @@ function CheckoutContent() {
   }, [bookingId, status]);
 
   const syncActiveBooking = async () => {
-    try {
-      const res = await fetch("/api/booking/my-active");
-      const data = await res.json();
-      if (data.booking) {
-        setBookingId(data.booking._id);
-        setStatus(data.booking.status);
-        if (
-          data.booking.status === "confirmed" ||
-          data.booking.status === "arriving" ||
-          data.booking.status === "started"
-        ) {
-          router.push(`/ride/${data.booking._id}`);
-        }
-      } else if (bookingId) {
-        const checkRes = await fetch(`/api/booking/${bookingId}`);
-        if (checkRes.ok) {
-          const checkData = await checkRes.json();
-          if (checkData) {
-            setStatus(checkData.status);
-            if (
-              checkData.status === "confirmed" ||
-              checkData.status === "arriving" ||
-              checkData.status === "started"
-            ) {
-              router.push(`/ride/${bookingId}`);
-            }
-          }
-        }
-      }
-    } catch (err) {
-      console.warn("Checkout sync failed:", err);
-    }
+    if (!bookingId) return;
+    const res = await fetch(`/api/booking/${bookingId}`).catch(() => null);
+    if (!res?.ok) return;
+    const ride = await res.json();
+    setSavedRide(ride);
+    setStatus(ride.status);
+    if (["confirmed", "arriving", "arrived", "started", "completed"].includes(ride.status)) router.replace(`/ride/${ride._id}`);
   };
 
   useBookingRealtime<{ _id: string; status: Status }>({
@@ -304,7 +289,7 @@ function CheckoutContent() {
       if (
         nextStatus === "confirmed" ||
         nextStatus === "arriving" ||
-        nextStatus === "started"
+        nextStatus === "arrived" || nextStatus === "started" || nextStatus === "completed"
       ) {
         router.push(`/ride/${bid}`);
       }
@@ -313,18 +298,22 @@ function CheckoutContent() {
 
   useEffect(() => {
     (async () => {
-      const res = await fetch("/api/booking/my-active");
+      if (quoteLoading) return;
+      const res = await fetch(resumeId ? `/api/booking/${encodeURIComponent(resumeId)}` : "/api/booking/my-active");
       const data = await res.json();
-      if (data.booking) {
-        setBookingId(data.booking._id);
-        setStatus(data.booking.status);
+      const ride = resumeId ? (res.ok ? data : null) : data.booking;
+      if (ride && !(quote?.scheduledAt && !resumeId)) {
+        setBookingId(ride._id);
+        setSavedRide(ride);
+        setStatus(ride.status);
+        if (["confirmed", "arriving", "arrived", "started", "completed"].includes(ride.status)) router.replace(`/ride/${ride._id}`);
       }
 
       try {
         const pRes = await fetch("/api/pass/my-passes");
         const pData = await pRes.json();
         if (pData.success && pData.passes) {
-          const validPasses = pData.passes.filter((p: any) => p.balance > 0);
+          const validPasses = pData.passes.filter((p: { balance: number; isActive: boolean }) => p.isActive && p.balance > 0);
           if (validPasses.length > 0) {
             setHasPass(true);
           }
@@ -340,8 +329,8 @@ function CheckoutContent() {
       } catch (err) {}
 
       setBootstrapped(true);
-    })();
-  }, []);
+    })().catch(() => { setBootstrapped(true); alert("Unable to refresh booking. Please retry."); });
+  }, [resumeId, quoteLoading, quote?.scheduledAt, router]);
 
   useEffect(() => {
     if (!bootstrapped) return;
@@ -523,7 +512,7 @@ function CheckoutContent() {
                       </div>
                       <div className="flex-1 min-w-0">
                         <p className="text-[9px] font-black uppercase tracking-widest text-zinc-400">Driver Instructions</p>
-                        <p className="text-xs font-bold text-zinc-800 italic leading-snug wrap-break-word">"{snapshot.notes}"</p>
+                        <p className="text-xs font-bold text-zinc-800 italic leading-snug wrap-break-word">&ldquo;{snapshot.notes}&rdquo;</p>
                       </div>
                     </div>
                   )}
@@ -591,7 +580,7 @@ function CheckoutContent() {
                       <h3 className="text-2xl font-black text-zinc-900 mb-6">Confirm Your Ride</h3>
                       <div className="bg-zinc-50 border border-zinc-100 rounded-2xl p-5 space-y-3">
                         {[
-                          { icon: <Clock size={14} />, text: "Driver will respond within 20 seconds" },
+                          { icon: <Clock size={14} />, text: snapshot?.scheduledAt ? "Matching starts 10 minutes before pickup" : "Each driver has 40 seconds to respond" },
                           { icon: <ShieldCheck size={14} />, text: "Verified & insured drivers only" },
                           { icon: <CreditCard size={14} />, text: "Pay after driver accepts" },
                         ].map((item, i) => (
@@ -612,10 +601,21 @@ function CheckoutContent() {
                       {loading ? (
                         <><Loader2 size={17} className="animate-spin" /> Requesting…</>
                       ) : (
-                        <><span>Request Ride</span><ArrowRight size={17} /></>
+                        <><span>{snapshot?.scheduledAt ? "Schedule Ride" : "Request Ride"}</span><ArrowRight size={17} /></>
                       )}
                     </motion.button>
                   </motion.div>
+                )}
+
+                {status === "scheduled" && (
+                  <div className="flex flex-col items-center gap-5 py-8 text-center">
+                    <Calendar size={32} />
+                    <h3 className="text-2xl font-black">Ride scheduled</h3>
+                    {snapshot?.scheduledAt && <p>{new Date(snapshot.scheduledAt).toLocaleString()}</p>}
+                    <p className="text-sm text-zinc-600">We’ll look for a driver 10 minutes before pickup. Driver availability is not guaranteed.</p>
+                    <button className="rounded-xl bg-zinc-900 px-5 py-3 text-white" onClick={() => router.push("/bookings")}>View bookings</button>
+                    <button className="text-sm text-red-700" onClick={handleCancelBooking}>Cancel scheduled ride</button>
+                  </div>
                 )}
 
                 {/* ── REQUESTED ── */}
@@ -717,13 +717,13 @@ function CheckoutContent() {
                         { id: "wallet", Icon: Wallet,      title: "Rydex Wallet",    sub: walletBalance !== null ? `Balance: ₹${walletBalance}` : "Loading balance..." },
                       ].map(({ id, Icon, title, sub }) => {
                         const active = paymentMethod === id;
-                        const isDisabled = id === "wallet" && walletBalance !== null && walletBalance < fare;
+                        const isDisabled = (params.get("cashOnly") === "true" && id !== "cash") || (id === "wallet" && walletBalance !== null && walletBalance < fare);
                         return (
                           <motion.button
                             key={id}
                             disabled={isDisabled}
                             whileTap={isDisabled ? {} : { scale: 0.97 }}
-                            onClick={() => !isDisabled && setPaymentMethod(id as any)}
+                            onClick={() => !isDisabled && setPaymentMethod(id as typeof paymentMethod)}
                             className={`w-full flex items-center gap-4 p-4 rounded-2xl border-2 text-left transition-all duration-200 ${
                               active ? "bg-zinc-900 border-zinc-900" : "bg-zinc-50 border-zinc-200 hover:border-zinc-400"
                             } ${isDisabled ? "opacity-50 cursor-not-allowed" : ""}`}
@@ -835,7 +835,7 @@ function CheckoutContent() {
                     </div>
                     <motion.button
                       whileTap={{ scale: 0.95 }} whileHover={{ scale: 1.02 }}
-                      onClick={() => { setBookingId(null); setStatus("idle"); setPaymentMethod(null); }}
+                      onClick={() => { router.replace("/user/book"); }}
                       className="flex items-center gap-2 bg-zinc-900 text-white font-black text-sm px-6 py-3.5 rounded-2xl hover:bg-black transition-colors"
                     >
                       <RotateCcw size={14} /> Book Again
@@ -859,7 +859,7 @@ function CheckoutContent() {
                     </div>
                     <motion.button
                       whileTap={{ scale: 0.95 }} whileHover={{ scale: 1.02 }}
-                      onClick={() => { setBookingId(null); setStatus("idle"); setPaymentMethod(null); }}
+                      onClick={() => { router.replace("/user/book"); }}
                       className="flex items-center gap-2 bg-zinc-900 text-white font-black text-sm px-6 py-3.5 rounded-2xl hover:bg-black transition-colors"
                     >
                       <RotateCcw size={14} /> Try Again
@@ -883,7 +883,7 @@ function CheckoutContent() {
                     </div>
                     <motion.button
                       whileTap={{ scale: 0.95 }} whileHover={{ scale: 1.02 }}
-                      onClick={() => { setBookingId(null); setStatus("idle"); setPaymentMethod(null); }}
+                      onClick={() => { router.replace("/user/book"); }}
                       className="flex items-center gap-2 bg-zinc-900 text-white font-black text-sm px-6 py-3.5 rounded-2xl hover:bg-black transition-colors"
                     >
                       <RotateCcw size={14} /> Try Again

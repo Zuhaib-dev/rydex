@@ -28,6 +28,7 @@ type NearbyVehicle = {
   type: VehicleType;
   vehicleModel: string;
   vehicleNumber: string;
+  etaMinutes?: number;
   imageUrl?: string;
   baseFare?: number;
   perKmRate?: number;
@@ -255,7 +256,7 @@ function SearchContent() {
       );
       const data = await res.json();
       if (data.predictions) {
-        const list: { name: string; lat: number; lng: number }[] = data.predictions.map((f: any) => {
+        const list: { name: string; lat: number; lng: number }[] = data.predictions.map((f: { description: string; geometry?: { location?: { lat: number; lng: number } } }) => {
           return { name: f.description as string, lat: (f.geometry?.location?.lat || 0) as number, lng: (f.geometry?.location?.lng || 0) as number };
         });
 
@@ -401,7 +402,6 @@ function SearchContent() {
           dropLat,
           dropLng,
           vehicleId: v._id,
-          driverId: typeof v.owner === "object" ? v.owner?._id : v.owner,
           passengers: Number(params.get("passengers")) || 1,
           notes: params.get("notes") || "",
           scheduledAt: params.get("scheduledAt") || undefined,
@@ -546,7 +546,7 @@ function SearchContent() {
           {/* Saved places shortcuts */}
           <div className="flex flex-wrap gap-1.5 mt-2">
             {[
-              ...(userData?.savedPlaces || []).map((p: any) => ({
+              ...(userData?.savedPlaces || []).map((p: { label: string; address: string; lat: number; lng: number }) => ({
                 name: p.label, address: p.address, lat: p.lat, lng: p.lng, defaultType: "pickup" as const
               })),
               { name: "Chadoora (Budgam)", address: "Chadoora, Budgam, J&K", lat: 33.9189, lng: 74.7979, defaultType: "pickup" as const },
@@ -835,7 +835,7 @@ function SearchContent() {
                 <div className="flex justify-between items-center bg-zinc-50 border border-zinc-100 p-3 rounded-2xl">
                   <div>
                     <h4 className="text-xs font-black text-gray-900">{vehicles[0].vehicleModel}</h4>
-                    <p className="text-[10px] text-gray-400 mt-0.5">{vehicles[0].vehicleNumber}</p>
+                    <p className="text-[10px] text-gray-400 mt-0.5">{vehicles[0].etaMinutes ? `Pickup in about ${vehicles[0].etaMinutes} min` : "Assigned after booking"}</p>
                   </div>
                   <span className="text-base font-black text-zinc-900 font-mono">
                     {discountAmount > 0 ? (

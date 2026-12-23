@@ -195,9 +195,9 @@ export default function BookPage() {
         return;
       }
 
-      const sortedPredictions = sortKashmirResultsFirst(data.predictions);
+      const sortedPredictions = sortKashmirResultsFirst<{ place_id: string; description: string; geometry?: { location?: { lat: number; lng: number } } }>(data.predictions);
 
-      const results: LocationData[] = sortedPredictions.map((f: any) => {
+      const results: LocationData[] = sortedPredictions.map((f) => {
         return {
           id: f.place_id,
           address: f.description,
@@ -354,7 +354,7 @@ export default function BookPage() {
         return;
       }
       const sched = new Date(`${scheduleDate}T${scheduleTime}`);
-      if (sched.getTime() < Date.now() + 5 * 60 * 1000) {
+      if (sched.getTime() < Date.now() + 10 * 60 * 1000) {
         setValidationError("Scheduled booking time must be in the future (minimum 10 mins).");
         return;
       }
@@ -390,7 +390,7 @@ export default function BookPage() {
         dropLng: String(resolvedDropLng),
         passengers: String(passengerCount),
         ...(notes ? { notes } : {}),
-        ...(scheduleMode === "later" ? { scheduledAt: `${scheduleDate}T${scheduleTime}` } : {}),
+        ...(scheduleMode === "later" ? { scheduledAt: new Date(`${scheduleDate}T${scheduleTime}`).toISOString() } : {}),
       };
 
       const url = new URLSearchParams(urlParams);
@@ -664,7 +664,7 @@ export default function BookPage() {
             {/* Quick Pins shortcuts */}
             <div className="flex flex-wrap gap-1.5 mt-2">
               {[
-                ...(userData?.savedPlaces || []).map((p: any) => ({
+                ...(userData?.savedPlaces || []).map((p: { label: string; address: string; lat: number; lng: number }) => ({
                   name: p.label, address: p.address, lat: p.lat, lng: p.lng, defaultType: "pickup" as const
                 })),
                 { name: "Chadoora (Budgam)", address: "Chadoora, Budgam, J&K", lat: 33.9189, lng: 74.7979, defaultType: "pickup" as const },

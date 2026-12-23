@@ -57,7 +57,9 @@ export default function MyBookingsPage() {
 
   const handleBookingClick = (booking: UserBooking) => {
     const activeStatuses = ["requested", "awaiting_payment", "confirmed", "arriving", "arrived", "started"];
-    if (activeStatuses.includes(booking.status)) {
+    if (booking.status === "scheduled") {
+      router.push(`/checkout?bookingId=${booking._id}`);
+    } else if (activeStatuses.includes(booking.status)) {
       router.push(`/ride/${booking._id}`);
     } else {
       setSelectedBooking(booking);

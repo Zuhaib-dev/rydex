@@ -48,6 +48,8 @@ export async function POST(req: Request) {
   } = body;
 
   if (
+    (scheduledAt != null && (typeof scheduledAt !== "string" ||
+      !/(Z|[+-]\d{2}:\d{2})$/.test(scheduledAt) || !(Date.parse(scheduledAt) > Date.now()))) ||
     !pickupAddress ||
     !dropAddress ||
     typeof vehicleId !== "string" || !/^[a-f\d]{24}$/i.test(vehicleId) ||
