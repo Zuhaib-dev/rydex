@@ -678,10 +678,6 @@ function SearchContent() {
             vehicleType={selectedType}
             previewMode
             onDistance={setKm}
-            onChange={(p, d) => {
-              setPickup(p);
-              setDrop(d);
-            }}
           />
         </div>
 

@@ -1,12 +1,11 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
-import Map, { type MarkerDragEvent, Marker, Source, Layer, useMap } from "react-map-gl/maplibre";
+import { useEffect, useState, useMemo } from "react";
+import Map, { Marker, Source, Layer, useMap } from "react-map-gl/maplibre";
 import "maplibre-gl/dist/maplibre-gl.css";
-import { motion, AnimatePresence } from "framer-motion";
-import { MapPin, Navigation2, Plus, Minus } from "lucide-react";
+import { Plus, Minus } from "lucide-react";
 
-import { getMapProps, OLA_MAPS_API_KEY } from "@/lib/mapConfig";
+import { getMapProps } from "@/lib/mapConfig";
 import { VehicleGlyph } from "./ride/RideMapMarkers";
 import type { VehicleArea } from "@/lib/matching/preview";
 
@@ -21,7 +20,9 @@ type Props = {
   /** Preview only — no drag / no address reverse-geocode updates */
   previewMode?: boolean;
   onDistance?: (km: number) => void;
-  onChange?: (pickup: string, drop: string) => void;
+  onPin?: (target: "pickup" | "drop", lat: number, lng: number) => void;
+  pinTarget?: "pickup" | "drop";
+  onDuration?: (minutes: number) => void;
 };
 
 /* ─── FIT BOUNDS ──────────────────────────────────────────────────── */
@@ -37,7 +38,7 @@ function FitBounds({ p1, p2 }: { p1: [number, number]; p2: [number, number] }) {
 
       map.fitBounds(
         [[minLng, minLat], [maxLng, maxLat]],
-        { padding: 72, maxZoom: 15.5, pitch: 65, duration: 2000, essential: true }
+        { padding: 72, maxZoom: 15.5, pitch: 22, duration: 550, essential: false }
       );
     }
   }, [p1, p2, map]);
@@ -52,8 +53,8 @@ function RecenterMap({ p1 }: { p1: [number, number] | null }) {
       map.flyTo({
         center: [p1[1], p1[0]],
         zoom: 14,
-        pitch: 65,
-        essential: true,
+        pitch: 22,
+        essential: false,
         duration: 1500,
       });
     }
@@ -74,10 +75,10 @@ function ZoomControlsWrapper() {
         { icon: <Minus size={18} />, action: () => map?.zoomOut() },
       ].map((btn, i) => (
         <button
-          key={i}
+          aria-label={i === 0 ? "Zoom in" : "Zoom out"} key={i}
           onClick={btn.action}
           style={{
-            width: 40, height: 40,
+            width: 44, height: 44,
             background: "#fff",
             border: "1.5px solid #e4e4e7",
             borderRadius: 12,
@@ -96,130 +97,49 @@ function ZoomControlsWrapper() {
 
 /* ─── MAIN ────────────────────────────────────────────────────────── */
 export default function RouteMap({
-  pickup,
-  drop,
+  pinTarget, onPin, onDuration,
   pickupCoord,
   dropCoord,
   areas = [], vehicleType,
   previewMode = false,
   onDistance,
-  onChange,
-}: Props) {
-  const [p1,    setP1]    = useState<[number, number] | null>(null);
-  const [p2,    setP2]    = useState<[number, number] | null>(null);
-  const [route, setRoute] = useState<GeoJSON.Feature<GeoJSON.LineString> | null>(null);
-  const [ready, setReady] = useState(false);
-  const [km,    setKm]    = useState<number | null>(null);
-
-  const routeRequest = useRef<AbortController | null>(null);
-  const reverseGeocode = async (lat: number, lon: number): Promise<string> => {
-    if (!OLA_MAPS_API_KEY) return "";
-    try {
-      const r = await fetch(`https://api.olamaps.io/places/v1/reverse-geocode?latlng=${lat},${lon}&api_key=${OLA_MAPS_API_KEY}`);
-      const d = await r.json();
-      if (!d?.results?.length) return "";
-      return d.results[0].formatted_address;
-    } catch {
-      return "";
-    }
-  };
-
-  const loadRoute = async (a: [number, number], b: [number, number]) => {
-    routeRequest.current?.abort();
-    const controller = new AbortController();
-    routeRequest.current = controller;
-    try {
-      const r = await fetch(`/api/routing/directions?start=${a[0]},${a[1]}&end=${b[0]},${b[1]}`, {signal: controller.signal});
-      const d = await r.json();
-      if (controller.signal.aborted || d.error) return;
-      
-      setRoute({
-        type: "Feature",
-        properties: {},
-        geometry: d.geometry,
-      });
-      
-      setKm(d.distanceKm);
-      onDistance?.(d.distanceKm);
-    } catch (err) {
-      if (!controller.signal.aborted) console.warn("Ola Maps Route failed", err);
-    }
-  };
+ }: Props) {
+  const [a,b] = pickupCoord ?? [];
+  const [c,d] = dropCoord ?? [];
+  const p1 = useMemo<[number, number] | null>(() => a == null || b == null ? null : [a,b], [a,b]);
+  const p2 = useMemo<[number, number] | null>(() => c == null || d == null ? null : [c,d], [c,d]);
+  const [path, setPath] = useState<{
+    key: string; route: GeoJSON.Feature<GeoJSON.LineString>; km: number; minutes: number;
+  }>();
+  const key = p1 && p2 ? p1.join(",") + "&end=" + p2.join(",") : "";
+  const current = path?.key === key ? path : null;
+  const route = current?.route;
 
   useEffect(() => {
-    let disposed = false;
-    (async () => {
-      await Promise.resolve();
-      if (disposed) return;
-      setReady(false);
-      setRoute(null);
-      setKm(null);
-      const a = pickupCoord ?? null;
-      const b = dropCoord ?? null;
-
-      if (!a) {
-        setP1(null);
-        setP2(null);
-        return;
-      }
-      setP1(a);
-
-      if (!b) {
-        setP2(null);
-        setReady(true);
-        return;
-      }
-      setP2(b);
-      await loadRoute(a, b);
-      if (disposed) return;
-      setReady(true);
-
-      if (a) {
-        try {
-          await fetch("/api/metrics/search-log", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ latitude: a[0], longitude: a[1] }),
-          });
-        } catch {
-          /* ignore */
-        }
-      }
-    })();
-    return () => {
-      disposed = true;
-      routeRequest.current?.abort();
-    };
-  }, [pickupCoord?.[0], pickupCoord?.[1], dropCoord?.[0], dropCoord?.[1]]);
-
-  const onDragPickup = previewMode
-    ? undefined
-    : async (e: MarkerDragEvent) => {
-    const lngLat = e.lngLat;
-    const lat = lngLat.lat;
-    const lon = lngLat.lng;
-    
-    setP1([lat, lon]);
-    const addr = await reverseGeocode(lat, lon);
-    onChange?.(addr, drop);
-    if (p2) loadRoute([lat, lon], p2);
-  };
-
-  const onDragDrop = previewMode
-    ? undefined
-    : async (e: MarkerDragEvent) => {
-    const lngLat = e.lngLat;
-    const lat = lngLat.lat;
-    const lon = lngLat.lng;
-    
-    setP2([lat, lon]);
-    const addr = await reverseGeocode(lat, lon);
-    onChange?.(pickup, addr);
-    if (p1) loadRoute(p1, [lat, lon]);
-  };
-
-  const pickupDraggable = !previewMode;
-  const dropDraggable = !previewMode;
+    if (!key) return;
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const timeout = setTimeout(() => controller.abort(), 12000);
+    fetch("/api/routing/directions?start=" + key, {signal})
+      .then(response => response.ok ? response.json() : null)
+      .then(data => {
+        if (signal.aborted || !data?.geometry || !Number.isFinite(data.distanceKm)) return;
+        const km = Number(data.distanceKm.toFixed(1));
+        const minutes = Math.max(1, Math.ceil(data.durationMinutes));
+        setPath({key, km, minutes, route: {type: "Feature", properties: {}, geometry: data.geometry}});
+        onDistance?.(km);
+        if (Number.isFinite(minutes)) onDuration?.(minutes);
+      })
+      .catch(() => { /* Pins stay usable when directions are unavailable. */ })
+      .finally(() => clearTimeout(timeout));
+    if (previewMode && p1) {
+      void fetch("/api/metrics/search-log", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({ latitude: p1[0], longitude: p1[1] }), signal,
+      }).catch(() => {});
+    }
+    return () => { controller.abort(); clearTimeout(timeout); };
+  }, [key, p1, onDistance, onDuration, previewMode]);
 
   return (
     <div className="relative h-full w-full bg-[#e8eae9]">
@@ -230,12 +150,17 @@ export default function RouteMap({
           longitude: p1 ? p1[1] : 74.7973, // Srinagar coordinates fallback
           latitude: p1 ? p1[0] : 34.0837,
           zoom: p1 ? 14 : 12,
-          pitch: 65,
+          pitch: 22,
           bearing: -20,
         }}
         style={{ width: "100%", height: "100%" }}
         {...getMapProps()}
         interactive={true}
+        onClick={event => {
+          if (pinTarget && onPin && !(event.originalEvent.target as Element)?.closest?.(".maplibregl-marker,button")) {
+            onPin(pinTarget, event.lngLat.lat, event.lngLat.lng);
+          }
+        }}
       >
 
         {p1 && !p2 && <RecenterMap p1={p1} />}
@@ -254,8 +179,8 @@ export default function RouteMap({
           <Marker
             longitude={p1[1]}
             latitude={p1[0]}
-            draggable={pickupDraggable}
-            onDragEnd={onDragPickup}
+            draggable={Boolean(onPin)}
+            onDragEnd={event => onPin?.("pickup", event.lngLat.lat, event.lngLat.lng)}
             anchor="bottom"
             pitchAlignment="map"
           >
@@ -271,8 +196,8 @@ export default function RouteMap({
           <Marker
             longitude={p2[1]}
             latitude={p2[0]}
-            draggable={dropDraggable}
-            onDragEnd={onDragDrop}
+            draggable={Boolean(onPin)}
+            onDragEnd={event => onPin?.("drop", event.lngLat.lat, event.lngLat.lng)}
             anchor="bottom"
             pitchAlignment="map"
           >
@@ -317,92 +242,11 @@ export default function RouteMap({
         </span>
       )}
 
-      {/* ── LOADING OVERLAY ── */}
-      <AnimatePresence>
-        {!ready && (
-          <motion.div
-            initial={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.45 }}
-            className="absolute inset-0 z-999 bg-white/90 backdrop-blur-md flex flex-col items-center justify-center gap-4"
-          >
-            <div className="relative w-14 h-14 flex items-center justify-center">
-              <motion.div
-                animate={{ rotate: 360 }}
-                transition={{ duration: 1.1, repeat: Infinity, ease: "linear" }}
-                className="absolute inset-0 rounded-full border-2 border-transparent border-t-zinc-900"
-              />
-              <motion.div
-                animate={{ rotate: -360 }}
-                transition={{ duration: 1.8, repeat: Infinity, ease: "linear" }}
-                className="absolute inset-2 rounded-full border border-transparent border-t-zinc-300"
-              />
-              <MapPin size={15} className="text-zinc-800" />
-            </div>
-            <div className="text-center">
-              <p className="text-zinc-900 text-xs font-black tracking-[0.22em] uppercase">Loading Map</p>
-              <p className="text-zinc-400 text-[10px] font-medium tracking-wider mt-0.5">Plotting your route…</p>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* ── ROUTE BADGE (bottom left) ── */}
-      <AnimatePresence>
-        {ready && km !== null && (
-          <motion.div
-            initial={{ opacity: 0, y: 8, scale: 0.95 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
-            className="absolute bottom-6 left-4 z-500 flex items-center gap-2 bg-white border border-zinc-200 px-3.5 py-2 rounded-xl shadow-lg"
-          >
-            <Navigation2 size={13} className="text-zinc-900" />
-            <span className="text-zinc-900 text-xs font-bold">{km} km</span>
-            <span className="w-px h-3 bg-zinc-200" />
-            <span className="text-zinc-400 text-xs font-medium">
-              ~{Math.max(3, Math.round((km / 25) * 60))} min
-            </span>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {!previewMode && (
-        <AnimatePresence>
-          {ready && <DragHintBadge />}
-        </AnimatePresence>
+      {!previewMode && current && (
+        <span className="absolute bottom-5 left-4 rounded-full bg-white px-4 py-2 text-xs font-bold text-zinc-900 shadow">
+          {current.km} km {Number.isFinite(current.minutes) && <> · {current.minutes} min trip</>}
+        </span>
       )}
     </div>
-  );
-}
-
-/* ── Drag hint auto-hides after 3s ── */
-function DragHintBadge() {
-  const [show, setShow] = useState(true);
-  useEffect(() => {
-    const t = setTimeout(() => setShow(false), 3200);
-    return () => clearTimeout(t);
-  }, []);
-
-  return (
-    <AnimatePresence>
-      {show && (
-        <motion.div
-          initial={{ opacity: 0, y: -6 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -4 }}
-          transition={{ delay: 0.5, duration: 0.35 }}
-          className="absolute top-14 left-1/2 -translate-x-1/2 z-500 pointer-events-none flex items-center gap-2 bg-white border border-zinc-200 shadow-md px-3 py-1.5 rounded-full"
-        >
-          <motion.div
-            animate={{ x: [0, 4, 0, -4, 0] }}
-            transition={{ duration: 1.2, repeat: 2, ease: "easeInOut" }}
-          >
-            <MapPin size={11} className="text-zinc-500" />
-          </motion.div>
-          <span className="text-zinc-500 text-[10px] font-semibold tracking-wide">Drag pins to adjust</span>
-        </motion.div>
-      )}
-    </AnimatePresence>
   );
 }
