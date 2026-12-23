@@ -85,7 +85,7 @@ function TripEditor() {
   
   useEffect(() => {
     if (userData?.mobileNumber) {
-      setMobile(previous => previous || userData.mobileNumber!.replace(/\D/g, "").slice(-10));
+      setMobile(previous => previous || userData.mobileNumber!.replace(/\D/g, ""));
     }
   }, [userData?.mobileNumber]);
   const [passengerCount, setPassengerCount] = useState(Number(params.get("passengers")) || 1);
@@ -303,8 +303,8 @@ function TripEditor() {
       setValidationError("Please select a vehicle class to check rates.");
       return;
     }
-    if (!/^\d{10}$/.test(mobile)) {
-      setValidationError("A valid 10-digit mobile number is required.");
+    if (!/^\d{10,15}$/.test(mobile)) {
+      setValidationError("Enter your mobile number, including the country code if needed.");
       return;
     }
     if (!pickup) {
@@ -616,7 +616,7 @@ function TripEditor() {
               <div className="flex items-center gap-3 bg-zinc-50 border border-zinc-200 rounded-2xl px-4 py-3 focus-within:border-black focus-within:bg-white transition-colors">
                 <Phone size={14} className="text-zinc-400 shrink-0" />
                 <input
-                  type="tel" maxLength={10} aria-label="Mobile number"
+                  type="tel" maxLength={15} aria-label="Mobile number"
                   value={mobile}
                   onChange={e => setMobile(e.target.value.replace(/\D/g, ""))}
                   placeholder="Enter 10-digit phone number"
