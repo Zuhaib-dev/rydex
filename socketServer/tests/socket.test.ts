@@ -5,6 +5,8 @@ import { createHmac } from "node:crypto";
 import { io as Client, Socket as ClientSocket } from "socket.io-client";
 import RedisMock from "ioredis-mock";
 
+vi.mock("../src/services/fcm.js", () => ({ sendPushNotification: vi.fn() }));
+
 vi.mock("ioredis", () => {
   return {
     Redis: class MockRedis extends RedisMock {
@@ -74,7 +76,7 @@ beforeAll(async () => {
   await mongoose.connect(uri);
   
   // 2. Dynamically import server and models after environment setup
-  const indexMod = await import("../index.js");
+  const indexMod = await import("../index.ts");
   server = indexMod.server;
   io = indexMod.io;
   
@@ -323,7 +325,7 @@ describe("WebSocket Realtime Integration Tests", () => {
           partnerStatus: "approved",
         });
 
-        const spy = vi.spyOn(User, "findByIdAndUpdate");
+        const spy = vi.spyOn(User, "findOneAndUpdate");
 
         tempClientSocket = authenticatedSocket(testDriver._id.toString());
         tempClientSocket.on("connect", () => {
@@ -362,41 +364,35 @@ describe("WebSocket Realtime Integration Tests", () => {
     });
   });
 
-  it("should disconnect client immediately if blocked User connects", () => {
-    return new Promise<void>(async (resolve, reject) => {
-      let blockedClientSocket: any;
-      let timeoutId: any;
-      try {
-        const testUser = await User.create({
-          name: "Blocked User",
-          email: "blocked@rydex.com",
-          role: "user",
-          isPartnerBlocked: true,
-        });
+  it("rejects suspended accounts before joining private rooms", async () => {
+    const user = await User.create({ name: "Blocked", role: "user", email: "blocked@example.com", isPartnerBlocked: true });
+    const client = authenticatedSocket(String(user._id));
+    try {
+      const error = await new Promise<Error>(resolve => client.once("connect_error", resolve));
+      expect(error.message).toContain("suspended");
+    } finally { client.disconnect(); }
+  });
 
-        blockedClientSocket = authenticatedSocket(testUser._id.toString());
-        blockedClientSocket.on("connect", () => {
-          blockedClientSocket.emit("identity", testUser._id.toString());
-        });
-
-        blockedClientSocket.on("blocked", (data: any) => {
-          expect(data.message).toContain("suspended");
-        });
-
-        blockedClientSocket.on("disconnect", () => {
-          clearTimeout(timeoutId);
-          setTimeout(resolve, 50);
-        });
-
-        timeoutId = setTimeout(() => {
-          blockedClientSocket.disconnect();
-          reject(new Error("Socket did not disconnect automatically"));
-        }, 1500);
-      } catch (err) {
-        clearTimeout(timeoutId);
-        reject(err);
-      }
-    });
+  it("only relays a current driver's location while the ride is live", async () => {
+    const { driver, rider, booking } = await createBookingParticipants();
+    const from = authenticatedSocket(String(driver._id));
+    const to = authenticatedSocket(String(rider._id));
+    const bookingId = String(booking._id);
+    const received = vi.fn();
+    try {
+      to.on("driver-location", received);
+      const join = (client: typeof from) => new Promise<boolean>(resolve => client.emit("join-booking", bookingId, resolve));
+      expect(await Promise.all([join(from), join(to)])).toEqual([true, true]);
+      const fix = { bookingId, latitude: 34, longitude: 74, status: "completed" };
+      from.emit("driver-location-update", fix);
+      await vi.waitFor(() => expect(received).toHaveBeenCalledWith(expect.objectContaining({ status: "started" })));
+      await Booking.updateOne({ _id: bookingId }, { status: "completed" });
+      await new Promise(resolve => setTimeout(resolve, 450));
+      from.emit("driver-location-update", fix);
+      expect(await join(from)).toBe(false);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(received).toHaveBeenCalledTimes(1);
+    } finally { from.disconnect(); to.disconnect(); }
   });
 
   it("should disconnect active socket connection when blocked event is posted to /emit", () => {

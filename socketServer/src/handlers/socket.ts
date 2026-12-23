@@ -95,7 +95,7 @@ function verifySocketToken(token: unknown, secret: string) {
 }
 
 export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToClientEvents, InterServerEvents, SocketData>) {
-  io.use((rawSocket, next) => {
+  io.use(async (rawSocket, next) => {
     const socket = rawSocket as SocketWithUser;
     if (socket.handshake.auth?.socketAuthError) {
       next(new Error("Socket authentication service unavailable"));
@@ -112,6 +112,16 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
     const userId = secret ? verifySocketToken(token, secret) : null;
     if (!userId) {
       next(new Error("Invalid or expired socket session"));
+      return;
+    }
+    try {
+      const account = await User.findById(userId).select("isPartnerBlocked").lean();
+      if (!account || account.isPartnerBlocked) {
+        next(new Error("Account unavailable or suspended"));
+        return;
+      }
+    } catch {
+      next(new Error("Socket authorization unavailable"));
       return;
     }
     socket.userId = userId;
@@ -385,6 +395,14 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
       }
     });
 
+    const trackingStatuses = ["confirmed", "arriving", "arrived", "started"];
+    const activeDriver = async (bookingId: string) => {
+      if (!socket.userId || !/^[a-f0-9]{24}$/i.test(bookingId)) return null;
+      return Booking.findOne({
+        _id: bookingId, driver: socket.userId, status: { $in: trackingStatuses },
+      }).select("status user").lean().catch(() => null);
+    };
+    let lastRideFix = 0;
     socket.on("join-booking", async (bookingId: string, acknowledge?: (joined: boolean) => void) => {
       const reply = (joined: boolean) => {
         if (typeof acknowledge === "function") acknowledge(joined);
@@ -400,7 +418,10 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
       try {
         const booking = await Booking.findOne({
           _id: bookingId,
-          $or: [{ user: socket.userId }, { driver: socket.userId }],
+          $or: [
+            { user: socket.userId, status: { $in: ["scheduled", "requested", "awaiting_payment", ...trackingStatuses] } },
+            { driver: socket.userId, status: { $in: ["awaiting_payment", ...trackingStatuses] } },
+          ],
         }).select("driver").lean();
         if (!booking) {
           reply(false);
@@ -442,7 +463,11 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
         data.accuracy > MAX_LOCATION_ACCURACY_METERS
       ) return;
 
-      const at = receivedAt;
+      if (receivedAt - lastRideFix < 400) return;
+      lastRideFix = receivedAt;
+      const ride = await activeDriver(bookingId);
+      if (!ride) return;
+      const at = fixAt;
       const speedKmh = typeof data.speedKmh === "number" && Number.isFinite(data.speedKmh)
         ? Math.max(0, Math.min(160, data.speedKmh))
         : undefined;
@@ -453,11 +478,11 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
         ? Math.max(0, Math.min(10_000, data.accuracy))
         : undefined;
 
-      io.to(`booking-${data.bookingId}`).emit("driver-location", {
+      io.to(`user-${ride.user}`).emit("driver-location", {
         bookingId: data.bookingId,
         latitude: data.latitude,
         longitude: data.longitude,
-        status: data.status || "arriving",
+        status: ride.status,
         ...(speedKmh !== undefined ? { speedKmh } : {}),
         heading,
         ...(accuracy !== undefined ? { accuracy } : {}),
@@ -472,11 +497,7 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
         // Throttle DB/Redis writes to once every 4 seconds per driver
         const throttleKey = `lock:dbwrite:location:${targetDriverId}`;
         try {
-          const isThrottled = await redisPub.get(throttleKey);
-          if (isThrottled) {
-            return;
-          }
-          await redisPub.set(throttleKey, "1", "EX", 4);
+          if (await redisPub.set(throttleKey, "1", "EX", 4, "NX") !== "OK") return;
         } catch (err) {
           console.error("DB write throttle error:", err);
         }
@@ -516,7 +537,7 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
         !Number.isFinite(data.latitude) || Math.abs(data.latitude) > 90 ||
         !Number.isFinite(data.longitude) || Math.abs(data.longitude) > 180
       ) return;
-      console.warn(`[Route Deviation] Driver ${data.driverId} went off route on booking ${data.bookingId} at lat:${data.latitude}, lng:${data.longitude}`);
+      if (typeof data.bookingId !== "string" || !(await activeDriver(data.bookingId))) return;
       io.to("admin-dashboard").emit("system-telemetry-update", {
         type: "ROUTE_DEVIATION",
         message: `Driver deviated from route`,
@@ -547,8 +568,9 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
       io.to(`booking-${data.rideId}`).emit("chat-read", { ...data, sender });
     });
 
-    socket.on("update-location", async ({ latitude, longitude, accuracy, at }) => {
-      if (!socket.userId) return;
+    socket.on("update-location", async (payload) => {
+      if (!socket.userId || !payload) return;
+      const { latitude, longitude, accuracy, at } = payload;
       if (
         typeof latitude !== "number" || !Number.isFinite(latitude) || Math.abs(latitude) > 90 ||
         typeof longitude !== "number" || !Number.isFinite(longitude) || Math.abs(longitude) > 180
@@ -582,8 +604,8 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
       }
 
       const now = new Date(receivedAt);
-      const user = await User.findByIdAndUpdate(
-        { _id: socket.userId, role: "partner" },
+      const user = await User.findOneAndUpdate(
+        { _id: socket.userId, role: "partner", partnerStatus: "approved", isPartnerBlocked: { $ne: true } },
         {
           location: {
             type: "Point",
@@ -616,15 +638,15 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
           const activeBooking = await Booking.findOne({
             driver: socket.userId,
             status: { $in: ["confirmed", "arriving", "arrived", "started"] },
-          }).select("_id status").lean();
+          }).select("_id status user").lean();
 
           if (activeBooking) {
-            io.to(`booking-${activeBooking._id}`).emit("driver-location", {
+            io.to(`user-${activeBooking.user}`).emit("driver-location", {
               bookingId: String(activeBooking._id),
               latitude,
               longitude,
               status: activeBooking.status,
-              at: now.getTime(),
+              at: fixAt,
             });
           }
         } catch (err: any) {
@@ -633,8 +655,9 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
       }
     });
 
-    socket.on("partner-availability", async ({ available }) => {
-      if (!socket.userId) return;
+    socket.on("partner-availability", async (payload) => {
+      if (!socket.userId || typeof payload?.available !== "boolean") return;
+      const { available } = payload;
 
       const partner = await User.findOne({
         _id: socket.userId,

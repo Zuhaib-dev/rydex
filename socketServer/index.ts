@@ -349,6 +349,9 @@ export async function handleEmitPayload(payload: {
     const bookingId = String(data.bookingId);
     const status = String(data.status);
 
+    if (!data.previousOffer && ["cancelled", "rejected", "expired", "completed"].includes(status)) {
+      io.in(`booking-${bookingId}`).socketsLeave([`booking-${bookingId}`, `booking-driver-${bookingId}`]);
+    }
     if (!data.previousOffer && status !== "requested" && activeTimers.has(bookingId)) {
       console.log(`Clearing matchmaking timer for booking ${bookingId} (status updated to ${status})`);
       clearTimeout(activeTimers.get(bookingId)!);
