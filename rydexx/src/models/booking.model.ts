@@ -232,6 +232,18 @@ dropOtpExpires: {
   { timestamps: true }
 );
 
+export const activeRideStatuses = ["requested", "awaiting_payment", "confirmed", "arriving", "arrived", "started"];
+
+// A quote is its own idempotency key, including after completion and cancellation.
+BookingSchema.index({ quoteId: 1 }, { unique: true, partialFilterExpression: { quoteId: { $type: "objectId" } } });
+for (const field of ["user", "driver"]) {
+  BookingSchema.index({ [field]: 1 }, {
+    unique: true, name: "one_active_" + field,
+    partialFilterExpression: { [field]: { $type: "objectId" }, status: { $in: activeRideStatuses } },
+  });
+}
+BookingSchema.index({ status: 1, scheduledAt: 1 });
+BookingSchema.index({ status: 1, driverAssignedAt: 1 });
 BookingSchema.index({ user: 1, status: 1, createdAt: -1 });
 BookingSchema.index({ driver: 1, status: 1, createdAt: -1 });
 

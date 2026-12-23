@@ -41,7 +41,6 @@ export async function POST(req: Request) {
     dropLat,
     dropLng,
     vehicleId,
-    driverId,
     passengers,
     notes,
     scheduledAt,
@@ -51,7 +50,13 @@ export async function POST(req: Request) {
   if (
     !pickupAddress ||
     !dropAddress ||
-    !vehicleId ||
+    typeof vehicleId !== "string" || !/^[a-f\d]{24}$/i.test(vehicleId) ||
+    typeof pickupAddress !== "string" || typeof dropAddress !== "string" ||
+    (promoCode != null && typeof promoCode !== "string") ||
+    (passengers != null && (!Number.isInteger(passengers) || passengers < 1)) ||
+    (notes != null && typeof notes !== "string") ||
+    Math.abs(pickupLat) > 90 || Math.abs(dropLat) > 90 ||
+    Math.abs(pickupLng) > 180 || Math.abs(dropLng) > 180 ||
     typeof pickupLat !== "number" ||
     typeof pickupLng !== "number" ||
     typeof dropLat !== "number" ||
@@ -86,7 +91,6 @@ export async function POST(req: Request) {
     dropLat,
     dropLng,
     vehicleId,
-    driverId,
     passengers,
     notes,
     scheduledAt,

@@ -3,7 +3,7 @@ import { z } from "zod";
 export const bookingCreateSchema = z.object({
   quoteId: z.string({
     message: "quoteId is required — create a locked quote first",
-  }).min(1, "quoteId is required — create a locked quote first"),
+  }).regex(/^[a-f0-9]{24}$/i, "Invalid quote ID"),
   mobileNumber: z.union([z.string(), z.number()]).optional().refine(
     (val) => {
       if (val === undefined) return true;
@@ -14,7 +14,6 @@ export const bookingCreateSchema = z.object({
       message: "Invalid mobile number format",
     }
   ),
-  driverId: z.string().regex(/^[0-9a-fA-F]{24}$/, "Invalid driverId format").optional(),
 });
 
 export type BookingCreateInput = z.infer<typeof bookingCreateSchema>;

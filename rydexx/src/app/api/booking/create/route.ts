@@ -1,13 +1,13 @@
 import { NextResponse } from "next/server";
 import connectDb from "@/lib/db";
-import Booking from "@/models/booking.model";
+import Booking, { activeRideStatuses } from "@/models/booking.model";
 import User from "@/models/user.model";
 import Coupon from "@/models/coupon.model";
 import { auth } from "@/lib/auth";
 import { notifyAdminDashboard } from "@/lib/adminEvents";
 import { findPartnerWithRadiusExpansion } from "@/lib/matching/findPartner";
 import { dispatchBookingToPartner } from "@/lib/matching/dispatch";
-import { emitToSocketServer } from "@/lib/socketServer";
+import mongoose from "mongoose";
 import type { LngLat } from "@/lib/matching/geo";
 import {
   loadValidQuote,
@@ -33,232 +33,83 @@ export async function POST(req: Request) {
     );
   }
 
-  const { quoteId, mobileNumber: rawMobile, driverId: overrideDriverId } = validation.data;
-
-  // BUG-015 FIX: Sanitise mobileNumber before storing
-  const mobileNumber = rawMobile !== undefined
-    ? String(rawMobile).replace(/\D/g, "")
-    : undefined;
-
-  // ── Parallelize Pre-Checks ──
-  const [currentUser, quote, existing] = await Promise.all([
-    User.findById(session.user.id).select("isPartnerBlocked"),
-    loadValidQuote(quoteId, session.user.id),
-    Booking.findOne({
-      user: session.user.id,
-      status: {
-        $in: [
-          "requested",
-          "awaiting_payment",
-          "confirmed",
-          "arriving",
-          "arrived",
-          "started",
-        ],
-      },
-    }),
+  const { quoteId, mobileNumber: rawMobile } = validation.data;
+  const user = session.user.id;
+  const reply = (ride: { _id: unknown; status: string; scheduledAt?: Date }) =>
+    NextResponse.json({ success: true, booking: { _id: ride._id, status: ride.status, scheduledAt: ride.scheduledAt } });
+  const conflict = (message: string) => NextResponse.json({ message }, { status: 409 });
+  await Booking.init();
+  const [account, prior] = await Promise.all([
+    User.findById(user).select("isPartnerBlocked mobileNumber").lean(),
+    Booking.findOne({ user, quoteId }).lean(),
   ]);
-
-  if (currentUser?.isPartnerBlocked) {
-    return NextResponse.json(
-      { message: "Your account is suspended. You cannot book rides." },
-      { status: 403 }
-    );
-  }
-
+  if (!account || account.isPartnerBlocked) return NextResponse.json({ message: "Forbidden" }, { status: 403 });
+  if (prior) return reply(prior);
+  const mobileNumber = String(rawMobile ?? account.mobileNumber ?? "").replace(/\D/g, "");
+  if (!/^\d{7,15}$/.test(mobileNumber)) return NextResponse.json({ message: "Invalid mobile number" }, { status: 400 });
+  const quote = await loadValidQuote(quoteId, user);
   if (!quote) {
-    return NextResponse.json(
-      { message: "Quote expired or invalid. Please get a new fare." },
-      { status: 400 },
-    );
+    const retry = await Booking.findOne({ user, quoteId }).lean();
+    return retry ? reply(retry) : conflict("Quote expired. Please get a new fare.");
   }
-
-  if (existing) {
-    return NextResponse.json({ success: true, booking: existing });
-  }
-
   const snapshot = quoteToSnapshot(quote);
-
-  const pickupCoordinates = snapshot.pickupLocation.coordinates as LngLat;
-
-  const scheduledAtDate = snapshot.scheduledAt ? new Date(snapshot.scheduledAt) : undefined;
-  const isScheduled = !!(scheduledAtDate && scheduledAtDate.getTime() > Date.now() + 10 * 60 * 1000);
-
-  let matchedDriverId: string | undefined = undefined;
-  let matchedVehicleId: string | undefined = undefined;
-  let matchedDriverMobile = "";
-  let matchRadiusMeters = 5000;
-  let matchRadiusTierIndex = 0;
-  let matchedPartner = null as Awaited<
-    ReturnType<typeof findPartnerWithRadiusExpansion>
-  > | null;
-
+  const isScheduled = Boolean(snapshot.scheduledAt);
+  if (isScheduled && !(new Date(snapshot.scheduledAt!).getTime() > Date.now())) return conflict("Choose a future time.");
   if (!isScheduled) {
-    matchedDriverId = overrideDriverId || snapshot.driverId;
-    matchedVehicleId = snapshot.vehicleId;
-
-    if (matchedDriverId) {
-      const targetDriverId = matchedDriverId;
-      const [driver, acquired] = await Promise.all([
-        User.findById(targetDriverId).select(
-          "mobileNumber isOnline isPartnerAvailable partnerStatus",
-        ),
-        (async () => {
-          try {
-            const redis = getRedisClient();
-            const lockKey = `lock:driver:${targetDriverId}`;
-            return await redis.set(lockKey, "locked", "EX", 45, "NX");
-          } catch (err) {
-            console.warn("[booking/create] Redis lock unavailable:", err);
-            return "ERROR";
-          }
-        })()
-      ]);
-
-      if (acquired === "OK") {
-        if (
-          driver &&
-          driver.partnerStatus === "approved" &&
-          driver.isOnline &&
-          driver.isPartnerAvailable !== false
-        ) {
-          matchedDriverMobile = driver.mobileNumber || "";
-        } else {
-          try {
-            const redis = getRedisClient();
-            await redis.del(`lock:driver:${targetDriverId}`);
-          } catch (e) {}
-          matchedDriverId = undefined;
-          matchedVehicleId = undefined;
-        }
-      } else if (acquired === "ERROR") {
-        if (
-          driver &&
-          driver.partnerStatus === "approved" &&
-          driver.isOnline &&
-          driver.isPartnerAvailable !== false
-        ) {
-          matchedDriverMobile = driver.mobileNumber || "";
-        } else {
-          matchedDriverId = undefined;
-          matchedVehicleId = undefined;
-        }
-      } else {
-        matchedDriverId = undefined;
-        matchedVehicleId = undefined;
-      }
-    }
-
-    if (!matchedDriverId) {
-      matchedPartner = await findPartnerWithRadiusExpansion({
-        pickupCoordinates,
-        vehicleType: snapshot.vehicleType,
-        excludePartnerIds: [],
-      });
-
-      if (!matchedPartner) {
-        return NextResponse.json(
-          {
-            message: "No drivers available nearby",
-            code: "NO_DRIVERS",
-            searchedRadiusKm: [5, 7, 10, 15],
-          },
-          { status: 404 },
-        );
-      }
-
-      matchedDriverId = matchedPartner.match.partnerId;
-      matchedVehicleId = matchedPartner.match.vehicleId;
-      matchedDriverMobile = matchedPartner.match.mobileNumber;
-      matchRadiusMeters = matchedPartner.radiusMeters;
-      matchRadiusTierIndex = matchedPartner.tierIndex;
-    }
+    const existing = await Booking.findOne({ user, status: { $in: activeRideStatuses } }).lean();
+    if (existing) return reply(existing);
   }
 
-  if (mobileNumber) {
-    await User.findByIdAndUpdate(session.user.id, {
-      $set: { mobileNumber },
-    });
+  const matchedPartner = isScheduled ? null : await findPartnerWithRadiusExpansion({
+    pickupCoordinates: snapshot.pickupLocation.coordinates as LngLat,
+    vehicleType: snapshot.vehicleType, excludePartnerIds: [user],
+  });
+  if (!isScheduled && !matchedPartner) {
+    const retry = await Booking.findOne({ user, quoteId }).lean();
+    return retry ? reply(retry) : NextResponse.json({ message: "No drivers available nearby", code: "NO_DRIVERS" }, { status: 404 });
   }
-
-  const booking = await Booking.create({
-    user: session.user.id,
-    driver: isScheduled ? undefined : matchedDriverId,
-    vehicle: isScheduled ? undefined : matchedVehicleId,
-    pickupAddress: snapshot.pickupAddress,
-    dropAddress: snapshot.dropAddress,
-    pickupLocation: snapshot.pickupLocation,
-    dropLocation: snapshot.dropLocation,
-    fare: snapshot.fare,
-    originalFare: snapshot.originalFare || snapshot.fare,
-    promoCode: snapshot.promoCode,
-    discount: snapshot.discount || 0,
-    tripDistanceKm: snapshot.tripDistanceKm,
-    durationMinutes: snapshot.durationMinutes,
-    routePolyline: snapshot.routePolyline,
-    pricingSnapshot: snapshot.pricingSnapshot,
-    kashmirAdjusted: snapshot.kashmirAdjusted,
-    quoteId: quote._id,
-    userMobileNumber: mobileNumber,
-    driverMobileNumber: isScheduled ? "" : matchedDriverMobile,
+  const match = matchedPartner?.match;
+  const booking = new Booking({
+    ...snapshot, user, quoteId, userMobileNumber: mobileNumber,
+    driver: match?.partnerId, vehicle: match?.vehicleId, driverMobileNumber: match?.mobileNumber,
     status: isScheduled ? "scheduled" : "requested",
-    attemptedDrivers: isScheduled ? [] : [matchedDriverId],
-    vehicleType: snapshot.vehicleType,
-    driverAssignedAt: isScheduled ? undefined : new Date(),
-    matchRadiusMeters: isScheduled ? undefined : matchRadiusMeters,
-    matchRadiusTierIndex: isScheduled ? undefined : matchRadiusTierIndex,
-    passengers: snapshot.passengers,
-    notes: snapshot.notes,
-    scheduledAt: snapshot.scheduledAt,
+    attemptedDrivers: match ? [match.partnerId] : [],
+    driverAssignedAt: match ? new Date() : null,
+    matchRadiusMeters: matchedPartner?.radiusMeters, matchRadiusTierIndex: matchedPartner?.tierIndex,
   });
-
-  // If promo code was applied, record usage on the Coupon model
-  if (snapshot.promoCode) {
-    try {
-      await Coupon.findOneAndUpdate(
-        { code: snapshot.promoCode.toUpperCase() },
-        {
-          $inc: { usedCount: 1 },
-          $addToSet: { usedByUsers: session.user.id },
-        }
-      );
-    } catch (err) {
-      console.error("[booking/create] Coupon count increment failed:", err);
-    }
-  }
-
-  // Delete the cached quote from Redis now that the booking has been converted
   try {
-    const redis = getRedisClient();
-    await redis.del(`quote:${quoteId}`);
-  } catch (err) {
-    console.warn("[booking/create] Redis quote cleanup failed (non-critical):", err);
-  }
-
-  let dispatch = null;
-
-  if (!isScheduled) {
-    if (matchedPartner) {
-      dispatch = await dispatchBookingToPartner(
-        booking,
-        matchedPartner.match,
-        matchedPartner.radiusMeters,
-      );
-    } else {
-      await emitToSocketServer({
-        userId: String(matchedDriverId),
-        event: "new-booking",
-        data: booking,
-        bookingId: String(booking._id),
+    if (snapshot.promoCode) {
+      await mongoose.connection.transaction(async session => {
+        const coupon = await Coupon.findOneAndUpdate({
+          code: snapshot.promoCode, isActive: true, expiryDate: { $gte: new Date() },
+          usedByUsers: { $ne: user },
+          $or: [{ usageLimit: null }, { $expr: { $lt: ["$usedCount", "$usageLimit"] } }],
+        }, { $inc: { usedCount: 1 }, $addToSet: { usedByUsers: user } }, { session });
+        if (!coupon) throw new Error("coupon unavailable");
+        await booking.save({ session });
       });
+      booking.$session(null);
+    } else {
+      await booking.save();
     }
+  } catch (error) {
+    if (error instanceof Error && error.message === "coupon unavailable") return conflict("Coupon unavailable. Refresh your quote.");
+    if (error instanceof mongoose.mongo.MongoServerError && error.code === 11000) {
+      const prior = await Booking.findOne({ user, $or: [{ quoteId }, { status: { $in: activeRideStatuses } }] }).lean();
+      return prior ? reply(prior) : conflict("Driver is busy. Please retry.");
+    }
+    throw error;
   }
 
+  if (matchedPartner) {
+    await dispatchBookingToPartner(booking, matchedPartner.match, matchedPartner.radiusMeters);
+  }
+  try {
+    await getRedisClient().del(`quote:${quoteId}`);
+  } catch {
+    // The durable unique quote index also protects Redis retries.
+  }
+  if (rawMobile) await User.updateOne({ _id: user }, { mobileNumber });
   await notifyAdminDashboard({ scope: "all", reason: "booking-created" });
-
-  return NextResponse.json({
-    success: true,
-    booking,
-    dispatch,
-  });
+  return reply(booking);
 }

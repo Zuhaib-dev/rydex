@@ -92,59 +92,11 @@ async function fetchVehiclesForPartners(
   activeVehicleIds: unknown[],
   vehicleType: string
 ) {
-  let vehicles: Array<{ _id: unknown; owner: unknown; type: string }> = [];
-
-  if (!activeVehicleIds.length) return vehicles;
-
-  try {
-    const redis = getRedisClient();
-    const pipeline = redis.pipeline();
-    activeVehicleIds.forEach((id) => pipeline.get(`vehicle:cache:${String(id)}`));
-    const results = await pipeline.exec();
-    
-    if (results) {
-      const cachedVehicles = results
-        .map((r) => r[1])
-        .filter(Boolean)
-        .map((str) => JSON.parse(str as string));
-        
-      const missingIds = activeVehicleIds.filter((id, i) => !results[i][1]);
-      
-      let dbVehicles: any[] = [];
-      if (missingIds.length > 0) {
-        dbVehicles = await Vehicle.find({
-          _id: { $in: missingIds },
-          owner: { $in: partnerIds },
-          status: "approved",
-          isActive: true,
-          type: vehicleType,
-        })
-          .select("_id owner type baseFare perKmRate status isActive")
-          .lean();
-          
-        const setPipeline = redis.pipeline();
-        dbVehicles.forEach((v) => {
-          setPipeline.set(`vehicle:cache:${String(v._id)}`, JSON.stringify(v), "EX", 3600);
-        });
-        await setPipeline.exec().catch(() => {});
-      }
-      
-      vehicles = [...cachedVehicles, ...dbVehicles].filter((v) => String(v.type) === vehicleType);
-    }
-  } catch (err) {
-    console.warn("[findPartner] Vehicle Redis cache failed, falling back to DB:", err);
-    vehicles = await Vehicle.find({
-      _id: { $in: activeVehicleIds },
-      owner: { $in: partnerIds },
-      status: "approved",
-      isActive: true,
-      type: vehicleType,
-    })
-      .select("_id owner type")
-      .lean();
-  }
-
-  return vehicles;
+  // Do not authorize assignments using a cached approval or stale owner.
+  return Vehicle.find({
+    _id: { $in: activeVehicleIds }, owner: { $in: partnerIds },
+    status: "approved", isActive: true, type: vehicleType,
+  }).select("_id owner type").lean();
 }
 
 type RedisGeoResult<T> = {
@@ -359,7 +311,7 @@ export async function findClosestEligiblePartner(
     if (busyIds.has(pid)) continue;
 
     const vehicle = vehicleByOwner.get(pid);
-    if (!vehicle) continue;
+    if (!vehicle || String(vehicle._id) !== String(partner.activeVehicleId)) continue;
 
     const coords = partner.location?.coordinates as LngLat | undefined;
     if (!coords?.length) continue;
