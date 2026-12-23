@@ -277,89 +277,44 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
           user: payload.u,
           paymentStatus: "pass",
         };
-        const booking = await Booking.findOne(bookingFilter).lean();
-        if (!booking || (booking.status !== "awaiting_payment" && booking.status !== "completed")) {
-          socket.emit("validation:failure", { message: "This pass does not match an active ride for this rider." });
-          return;
-        }
-
-        const pass = await Pass.findOne({ _id: payload.p, userId: payload.u });
-        if (!pass) {
-           socket.emit("validation:failure", { message: "Pass not found." });
-           return;
-        }
-        const alreadyRedeemed = pass.redeemedBookingIds?.some((id: mongoose.Types.ObjectId) => String(id) === data.bookingId) ?? false;
-        let remainingBalance = pass.balance;
-        if (!alreadyRedeemed) {
+        const redeemed = await mongoose.connection.transaction(async session => {
           const now = new Date();
-          if (!pass.isActive || pass.expiresAt <= now) {
-            socket.emit("validation:failure", { message: "Pass is inactive or expired." });
-            return;
-          }
-          if (pass.balance <= 0) {
-            socket.emit("validation:failure", { message: "Insufficient rides remaining." });
-            return;
-          }
-
-          // One atomic ledger entry per booking prevents overspending and replay
-          // of a  QR token for the same ride.
-          const consumedPass = await Pass.findOneAndUpdate(
-            {
-              _id: pass._id,
-              userId: payload.u,
-              isActive: true,
-              expiresAt: { $gt: now },
-              balance: { $gt: 0 },
-              redeemedBookingIds: { $ne: data.bookingId },
-              redeemedTokenIds: { $ne: payload.j },
-            },
-            {
-              $inc: { balance: -1 },
-              $addToSet: {
-                redeemedBookingIds: data.bookingId,
-                redeemedTokenIds: payload.j,
-              },
-            },
-            { new: true },
+          // Claim the ride first. Concurrent scans using two different passes
+          // cannot both spend a ride, even on separate server instances.
+          const claimed = await Booking.findOneAndUpdate(
+            { ...bookingFilter, status: "awaiting_payment" },
+            { $set: { status: "completed", completedAt: now, passId: payload.p, passRedeemedAt: now } },
+            { session, returnDocument: "after" },
           );
-          if (!consumedPass) {
-            // A parallel scan of this same booking may have won the atomic
-            // update. Treat that as an idempotent retry, but reject reuse for
-            // any different booking.
-            const latestPass = await Pass.findOne({
-              _id: pass._id,
-              userId: payload.u,
-              redeemedBookingIds: data.bookingId,
-            });
-            if (!latestPass) {
-              socket.emit("validation:failure", { message: "Pass is no longer active or has no rides remaining." });
-              return;
-            }
-            remainingBalance = latestPass.balance;
-          } else {
-            remainingBalance = consumedPass.balance;
-            if (remainingBalance === 0) {
-              await Pass.updateOne({ _id: consumedPass._id, balance: 0 }, { $set: { isActive: false } });
-            }
+          const passFilter = { _id: payload.p, userId: payload.u };
+          if (!claimed) {
+            const prior = await Booking.findOne({
+              ...bookingFilter, status: "completed", passId: payload.p,
+            }).session(session);
+            if (!prior) return null;
+            const pass = await Pass.findOne({ ...passFilter, redeemedBookingIds: data.bookingId }).session(session);
+            return pass && { pass, completedAt: prior.completedAt ?? now };
           }
-        }
 
-        const completedAt = booking.passRedeemedAt && booking.status === "completed"
-          ? booking.completedAt ?? booking.passRedeemedAt
-          : new Date();
-        const completedBooking = booking.status === "completed" && String(booking.passId) === String(pass._id)
-          ? booking
-          : await Booking.findOneAndUpdate(
-              { ...bookingFilter, status: "awaiting_payment" },
-              { $set: { status: "completed", completedAt, passId: pass._id, passRedeemedAt: completedAt } },
-              { new: true },
-            );
-        if (!completedBooking) {
-          socket.emit("validation:failure", { message: "Pass was validated, but the ride changed. Please retry validation." });
+          // Also reconcile a legacy debit interrupted before ride completion.
+          const prior = await Pass.findOne({ ...passFilter, redeemedBookingIds: data.bookingId }).session(session);
+          const pass = prior ?? await Pass.findOneAndUpdate({
+            ...passFilter, isActive: true, expiresAt: { $gt: now }, balance: { $gt: 0 },
+            redeemedBookingIds: { $ne: data.bookingId }, redeemedTokenIds: { $ne: payload.j },
+          }, {
+            $inc: { balance: -1 },
+            $addToSet: { redeemedBookingIds: data.bookingId, redeemedTokenIds: payload.j },
+          }, { session, returnDocument: "after" });
+          if (!pass) throw new Error("Pass unavailable");
+          if (pass.balance === 0) await Pass.updateOne({ _id: pass._id }, { isActive: false }, { session });
+          return { pass, completedAt: now };
+        });
+        if (!redeemed) {
+          socket.emit("validation:failure", { message: "No matching ride awaiting pass redemption." });
           return;
         }
-
-        const result = { passId: String(pass._id), newBalance: remainingBalance, message: "Ticket Verified!" };
+        const { pass, completedAt } = redeemed;
+        const result = { passId: String(pass._id), newBalance: pass.balance, message: "Ticket Verified!" };
         socket.emit("validation:success", result);
         io.to(`user-${payload.u}`).emit("validation:success", result);
         const bookingUpdate = {
@@ -370,7 +325,8 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
           completedAt: completedAt.toISOString(),
           at: Date.now(),
         };
-        io.to(`booking-${data.bookingId}`).emit("booking-updated", bookingUpdate);
+        io.to(`user-${payload.u}`).to(`user-${socket.userId}`).emit("booking-updated", bookingUpdate);
+        io.in(`booking-${data.bookingId}`).socketsLeave([`booking-${data.bookingId}`, `booking-driver-${data.bookingId}`]);
         notifyAdminMapThrottled();
 
       } catch(e) {

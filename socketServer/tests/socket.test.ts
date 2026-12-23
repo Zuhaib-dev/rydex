@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
-import { MongoMemoryServer } from "mongodb-memory-server";
+import { MongoMemoryReplSet } from "mongodb-memory-server";
 import mongoose from "mongoose";
 import { createHmac } from "node:crypto";
 import { io as Client, Socket as ClientSocket } from "socket.io-client";
@@ -41,7 +41,7 @@ vi.mock("axios", async (importOriginal) => {
 
 import axios from "axios";
 
-let mongoServer: MongoMemoryServer;
+let mongoServer: MongoMemoryReplSet;
 let server: any;
 let io: any;
 let User: any;
@@ -67,10 +67,11 @@ function authenticatedSocket(userId: string) {
 
 beforeAll(async () => {
   // 1. Setup in-memory MongoDB
-  mongoServer = await MongoMemoryServer.create();
+  mongoServer = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
   const uri = mongoServer.getUri();
   process.env.MONGODB_URL = uri;
   process.env.NODE_ENV = "test";
+  process.env.PASS_SECRET_KEY = "ab".repeat(32);
   process.env.SOCKET_INTERNAL_SECRET = "test-socket-secret-key-123456";
   process.env.REDIS_URL = "redis://127.0.0.1:6379";
   await mongoose.connect(uri);
@@ -362,6 +363,34 @@ describe("WebSocket Realtime Integration Tests", () => {
         reject(err);
       }
     });
+  });
+
+  it("settles a ride once when two different passes are scanned", async () => {
+    const { rider, driver, booking } = await createBookingParticipants();
+    const Pass = (await import("../models/pass.models.js")).default;
+    const { PassTokenService } = await import("../src/services/passToken.service.js");
+    await Booking.updateOne({ _id: booking._id }, { status: "awaiting_payment", paymentStatus: "pass" });
+    const client = authenticatedSocket(String(driver._id));
+    const bookingId = String(booking._id);
+    const passes = await Pass.create([1, 2].map(() => ({
+      userId: rider._id, type: "Test", balance: 2, expiresAt: new Date(Date.now() + 60000),
+    })));
+    const success = vi.fn();
+    const failure = vi.fn();
+    try {
+      client.on("validation:success", success);
+      client.on("validation:failure", failure);
+      for (const pass of passes) {
+        const token = PassTokenService.generateToken(String(rider._id), String(pass._id));
+        client.emit("verify-pass", { bookingId, token });
+      }
+      await vi.waitFor(() => {
+        expect(success).toHaveBeenCalledTimes(1);
+        expect(failure).toHaveBeenCalledTimes(1);
+      }, { timeout: 3000 });
+      expect(await Pass.countDocuments({ balance: 1 })).toBe(1);
+      expect((await Booking.findById(bookingId)).status).toBe("completed");
+    } finally { client.disconnect(); }
   });
 
   it("rejects suspended accounts before joining private rooms", async () => {
