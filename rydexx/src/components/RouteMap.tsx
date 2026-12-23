@@ -36,9 +36,10 @@ function FitBounds({ p1, p2 }: { p1: [number, number]; p2: [number, number] }) {
       const minLat = Math.min(p1[0], p2[0]);
       const maxLat = Math.max(p1[0], p2[0]);
 
+      const height = map.getContainer().clientHeight;
       map.fitBounds(
         [[minLng, minLat], [maxLng, maxLat]],
-        { padding: 72, maxZoom: 15.5, pitch: 22, duration: 550, essential: false }
+        { padding: {top: Math.min(132,height * 0.39), bottom: Math.min(88,height * 0.24), left: 64, right: 76}, maxZoom: 15.5, pitch: 0, duration: 550, essential: false }
       );
     }
   }, [p1, p2, map]);
@@ -67,7 +68,7 @@ function ZoomControlsWrapper() {
   const { current: map } = useMap();
   return (
     <div
-      style={{ position: "absolute", bottom: 24, right: 16, zIndex: 500, display: "flex", flexDirection: "column", gap: 6 }}
+      style={{ position: "absolute", bottom: 42, right: 16, zIndex: 500, display: "flex", flexDirection: "column", gap: 6 }}
       onClick={e => e.stopPropagation()}
     >
       {[
@@ -237,7 +238,7 @@ export default function RouteMap({
       </Map>
 
       {areas.length > 0 && (
-        <span className="absolute right-4 top-24 pointer-events-none rounded-xl bg-white/95 px-3 py-2 text-[11px] font-semibold text-zinc-700 shadow">
+        <span className="absolute bottom-4 left-3 pointer-events-none rounded-xl bg-white/95 px-3 py-2 text-[11px] font-semibold text-zinc-700 shadow">
           Approximate vehicle locations
         </span>
       )}

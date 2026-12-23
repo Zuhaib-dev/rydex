@@ -118,7 +118,6 @@ function TripEditor() {
   const [locating, setLocating] = useState(false);
   const [validationError, setValidationError] = useState("");
   const [continuing, setContinuing] = useState(false);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
 
   const maxSeats = useMemo(() => {
@@ -147,11 +146,6 @@ function TripEditor() {
       setScheduleTime(`${hh}:${min}`);
     }
   }, [scheduleMode, scheduleDate, scheduleTime]);
-
-  const triggerToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 4000);
-  };
 
   // Optimized Mapbox Search implementation
   const searchAddress = useCallback(async (signal: AbortSignal, query: string, setResults: React.Dispatch<React.SetStateAction<LocationData[]>>) => {
@@ -261,7 +255,6 @@ function TripEditor() {
   const selectShortcut = (address: string, lat: number, lng: number, defaultType: "pickup" | "drop") => {
     const targetType = activeInput || defaultType;
     selectSuggestion({address, lat, lng}, targetType);
-    triggerToast(targetType === "pickup" ? "Pickup updated" : "Destination updated");
   };
 
   const placePin = async (type: "pickup" | "drop", lat: number, lng: number) => {
@@ -386,21 +379,6 @@ function TripEditor() {
   return (
     <div className="h-dvh overflow-hidden bg-zinc-900 text-zinc-900 flex flex-col lg:flex-row-reverse relative">
       
-      {/* ── ALERTS TOAST POPUP ── */}
-      <AnimatePresence>
-        {toastMessage && (
-          <motion.div
-            initial={{ opacity: 0, y: -20, scale: 0.95 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -20, scale: 0.95 }}
-            className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-black text-white px-6 py-3 rounded-full text-xs font-bold shadow-2xl flex items-center gap-2"
-          >
-            <Info size={12} className="text-emerald-400" />
-            {toastMessage}
-          </motion.div>
-        )}
-      </AnimatePresence>
-
       <section aria-label="Trip map" className="relative flex-1 min-h-0 min-w-0 isolate">
         <RouteMap pickup={pickup} drop={drop}
           pickupCoord={pickupLat != null && pickupLng != null ? [pickupLat, pickupLng] : null}
