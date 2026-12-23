@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useSession } from "next-auth/react";
 import { Car, ChevronRight, MapPin, Power, Inbox, History, ChartColumn, UserRound, MapPinned, ScanLine } from "lucide-react";
 import { useDriverAvailability } from "@/hooks/useDriverAvailability";
-import { useSharedLocation } from "@/hooks/useSharedLocation";
+import { retryLocation, useSharedLocation } from "@/hooks/useSharedLocation";
 import { useDriverPresence } from "@/components/partner/PartnerLiveTracker";
 import ShiftSummary, {useDriverShift} from "@/components/partner/ShiftSummary";
 
@@ -24,21 +24,18 @@ export default function Overview() {
   const presence = useDriverPresence();
   const {data, error:shiftError} = useDriverShift();
   const {position,error,headingDegrees} = useSharedLocation(online);
-  const [now,setNow] = useState(Date.now);
   const [expanded,setExpanded] = useState(false);
-  useEffect(() => {
-    if (!online) return;
-    const timer = setInterval(() => setNow(Date.now()),2000);
-    return () => clearInterval(timer);
-  },[online]);
-  const point = online && position && !error && now-position.timestamp < 20000 ? position.coords : null;
+  const point = position?.coords ?? null;
   const ready = online && presence === "online" && point && data?.approved && data.vehicle;
   const hint = !id ? "Checking partner access" : shiftError ? "Couldn’t verify your vehicle" :
     data && !data.approved ? "Partner approval pending" :
+    online && !point ? (error?.code === 1 ? "Allow location in browser and device settings, then retry."
+      : error?.code === 3 ? "GPS timed out. Check location services and retry."
+      : error?.message || "Looking for your location…") :
     presence === "unavailable" ? "Availability could not be confirmed. Retrying…" :
     presence === "connecting" ? "Waiting for server confirmation" :
     !online ? "New requests are paused" : !data?.vehicle ? "Select an approved vehicle" :
-    error?.code === 1 ? "Allow location access to receive rides" : !point ? "Waiting for a fresh GPS signal" : "Listening for nearby requests";
+    "Listening for nearby requests";
   return <main className="flex h-dvh flex-col overflow-hidden bg-zinc-900 text-zinc-950 lg:flex-row-reverse [&_button]:touch-manipulation">
     <section className="relative isolate min-h-0 min-w-0 flex-1" aria-label="Driver map">
       <ShiftMap point={point} heading={headingDegrees} type={data?.vehicle?.type}/>
@@ -46,7 +43,7 @@ export default function Overview() {
         <Link href="/partner/pending-requests" aria-label="Ride requests" className="grid size-11 place-items-center rounded-full bg-white shadow"><Inbox size={19}/></Link>
         <span className="flex items-center gap-2 rounded-full bg-zinc-950/95 px-4 py-3 text-xs font-semibold text-white">
           <MapPin size={15} className={point ? "text-emerald-300" : "text-zinc-400"}/>
-          {point ? "GPS · ±" + Math.round(point.accuracy) + " m" : online ? "GPS unavailable" : "Location paused"}
+          {point ? "GPS · ±" + Math.round(point.accuracy) + " m" : online ? error ? "GPS needs attention" : "Finding GPS…" : "Location paused"}
         </span>
         <Link href="/partner/profile" aria-label="Driver profile" className="grid size-11 place-items-center rounded-full bg-white shadow"><UserRound size={20}/></Link>
       </div>
@@ -60,6 +57,7 @@ export default function Overview() {
           <div role="status">
             <h1 className="text-xl font-bold tracking-tight">{ready ? "Online" : presence === "offline" ? "Offline" : "Standby"}</h1>
             <p className="mt-1 text-xs leading-5 text-zinc-300">{hint}</p>
+            {online && !point && <button onClick={retryLocation} className="min-h-11 text-sm font-semibold text-emerald-300 underline">Retry GPS</button>}
           </div>
           <button disabled={!id} onClick={toggle} aria-pressed={online}
             className="flex min-h-12 shrink-0 items-center gap-2 rounded-full bg-emerald-300 px-4 text-xs font-bold text-zinc-950 aria-pressed:bg-white">

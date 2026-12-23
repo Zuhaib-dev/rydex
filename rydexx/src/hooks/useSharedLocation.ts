@@ -4,65 +4,113 @@ import { useEffect, useRef, useState } from "react";
 
 import { gpsPoint, usableFix } from "@/lib/gps";
 
-type Listener = (pos: GeolocationPosition) => void;
-type ErrorListener = (err: GeolocationPositionError) => void;
+type LocationIssue = { code: number; message: string };
+type Listener = (pos: GeolocationPosition | null, issue: LocationIssue | null) => void;
+const listeners = new Set<Listener>();
+let position: GeolocationPosition | null = null;
+let issue: LocationIssue | null = null;
+let stop: (() => void) | undefined;
 
-let watchId: number | null = null;
-let pollingInterval: ReturnType<typeof setInterval> | null = null;
-let lastKnownPosition: GeolocationPosition | null = null;
-let lastPositionAt = 0;
-const listeners: Listener[] = [];
-const errorListeners: ErrorListener[] = [];
-
-function publishPosition(pos: GeolocationPosition) {
-  if (!listeners.length || !usableFix(gpsPoint(pos), lastKnownPosition && gpsPoint(lastKnownPosition), Date.now())) return;
-  lastKnownPosition = pos;
-  lastPositionAt = Date.now();
-  listeners.forEach((listener) => listener(pos));
+function notify() {
+  listeners.forEach(listener => listener(position, issue));
 }
 
-export function subscribeToLocation(onNext: Listener, onError?: ErrorListener) {
-  if (typeof window === "undefined" || !navigator.geolocation) return () => {};
-
-  listeners.push(onNext);
-  if (onError) errorListeners.push(onError);
-  if (lastKnownPosition) onNext(lastKnownPosition);
-
-  if (watchId === null) {
-    watchId = navigator.geolocation.watchPosition(
-      publishPosition,
-      (err) => errorListeners.forEach((listener) => listener(err)),
-      { enableHighAccuracy: true, maximumAge: 2000, timeout: 15000 },
-    );
-
-    // Only poll if watchPosition has gone quiet. Running both continuously
-    // causes duplicate high-accuracy fixes and wastes battery on mobile.
-    pollingInterval = setInterval(() => {
-      if (Date.now() - lastPositionAt < 15000) return;
-      navigator.geolocation.getCurrentPosition(
-        publishPosition,
-        (err) => errorListeners.forEach((listener) => listener(err)),
-        { enableHighAccuracy: true, maximumAge: 5000, timeout: 8000 },
-      );
-    }, 15000);
+function start() {
+  stop?.();
+  if (!listeners.size) return;
+  const geo = navigator.geolocation;
+  if (!geo || window.isSecureContext === false) {
+    issue = {code: 0, message: window.isSecureContext === false
+      ? "Open this page on HTTPS or localhost to use GPS."
+      : "Location is unavailable in this browser."};
+    notify();
+    return;
   }
 
-  return () => {
-    const listenerIndex = listeners.indexOf(onNext);
-    if (listenerIndex >= 0) listeners.splice(listenerIndex, 1);
-
-    if (onError) {
-      const errorIndex = errorListeners.indexOf(onError);
-      if (errorIndex >= 0) errorListeners.splice(errorIndex, 1);
+  let disposed = false;
+  let poll: ReturnType<typeof setTimeout>;
+  let expiry: ReturnType<typeof setTimeout>;
+  const schedule = (delay: number) => {
+    clearTimeout(poll);
+    poll = setTimeout(() => {
+      const last = position;
+      geo.getCurrentPosition(next => {
+        if (disposed) return;
+        accept(next);
+        if (last && position === last) schedule(2000);
+      }, error => {
+        if (position === last || error.code === 1) fail(error);
+      }, {enableHighAccuracy:true, maximumAge:0, timeout:8000});
+    }, delay);
+  };
+  function fail(error: LocationIssue) {
+    if (disposed) return;
+    issue = error;
+    if (error.code === 1) {
+      position = null;
+      clearTimeout(expiry);
+      clearTimeout(poll);
+      stop?.();
+      stop = undefined;
+    } else if (!position) schedule(5000);
+    else schedule(2000);
+    notify();
+  }
+  function accept(next: GeolocationPosition) {
+    if (disposed) return;
+    const fix = gpsPoint(next);
+    if (!usableFix(fix, position && gpsPoint(position), Date.now())) {
+      if (!position) fail({code: 2, message: fix.accuracy != null && fix.accuracy > 150
+        ? "Location accuracy is ±" + Math.ceil(fix.accuracy) + " m. Enable precise location (150 m or better)."
+        : "Waiting for a fresh GPS reading."});
+      return;
     }
+    position = next;
+    issue = null;
+    clearTimeout(expiry);
+    const age = Math.max(0, Date.now() - fix.at);
+    // Anchor the fallback to the fix, not the time the watch was registered.
+    schedule(Math.max(0, 15000 - age));
+    expiry = setTimeout(() => {
+      position = null;
+      schedule(2000);
+      issue ??= {code: 3, message: "Location expired. Waiting for a new reading."};
+      notify();
+    }, 20000 - age);
+    notify();
+  }
+  function onVisible() {
+    if (!document.hidden && issue?.code !== 1) schedule(0);
+  }
+  const watch = geo.watchPosition(accept, fail, {enableHighAccuracy:true, maximumAge:2000, timeout:15000});
+  document.addEventListener("visibilitychange", onVisible);
+  stop = () => {
+    disposed = true;
+    geo.clearWatch(watch);
+    clearTimeout(poll);
+    clearTimeout(expiry);
+    document.removeEventListener("visibilitychange", onVisible);
+  };
+}
 
-    if (listeners.length === 0 && watchId !== null) {
-      navigator.geolocation.clearWatch(watchId);
-      if (pollingInterval) clearInterval(pollingInterval);
-      watchId = null;
-      pollingInterval = null;
-      lastKnownPosition = null;
-      lastPositionAt = 0;
+export function retryLocation() {
+  if (!listeners.size || position) return;
+  issue = null;
+  notify();
+  start();
+}
+
+function subscribeToLocation(listener: Listener) {
+  listeners.add(listener);
+  listener(position, issue);
+  if (listeners.size === 1) start();
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) {
+      stop?.();
+      stop = undefined;
+      position = null;
+      issue = null;
     }
   };
 }
@@ -89,8 +137,8 @@ function bearingDegrees(a: GeolocationPosition, b: GeolocationPosition) {
 }
 
 export function useSharedLocation(enabled = true) {
-  const [position, setPosition] = useState<GeolocationPosition | null>(lastKnownPosition);
-  const [error, setError] = useState<GeolocationPositionError | null>(null);
+  const [position, setPosition] = useState<GeolocationPosition | null>(null);
+  const [error, setError] = useState<LocationIssue | null>(null);
   const [speedKmh, setSpeedKmh] = useState(0);
   const [headingDegreesValue, setHeadingDegreesValue] = useState<number | null>(null);
   const previousPositionRef = useRef<GeolocationPosition | null>(null);
@@ -99,9 +147,16 @@ export function useSharedLocation(enabled = true) {
   useEffect(() => {
     if (!enabled) return;
     const unsubscribe = subscribeToLocation(
-      (next) => {
-        setError(null);
+      (next, issue) => {
+        setError(next ? null : issue);
         setPosition(next);
+        if (!next) {
+          previousPositionRef.current = null;
+          speedRef.current = 0;
+          setSpeedKmh(0);
+          setHeadingDegreesValue(null);
+          return;
+        }
 
         const previous = previousPositionRef.current;
         const timestamp = next.timestamp || Date.now();
@@ -142,9 +197,12 @@ export function useSharedLocation(enabled = true) {
 
         previousPositionRef.current = next;
       },
-      setError,
     );
-    return () => unsubscribe();
+    return () => {
+      unsubscribe();
+      setPosition(null);
+      setError(null);
+    };
   }, [enabled]);
 
   return { position: enabled ? position : null, error, speedKmh, headingDegrees: headingDegreesValue };

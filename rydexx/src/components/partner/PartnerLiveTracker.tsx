@@ -36,6 +36,8 @@ export default function PartnerLiveTracker({ children }: { children: React.React
   const [presence, setPresence] = useState<Presence>("connecting");
   const [active, setActive] = useState(false);
   const { position, error, speedKmh, headingDegrees } = useSharedLocation(Boolean(driverId && (online || active)));
+  // A socket connection alone does not make a driver dispatchable.
+  const available = online && Boolean(position);
   const latest = useRef({ position, speedKmh, headingDegrees });
   const send = useRef<(() => void) | null>(null);
   useEffect(() => {
@@ -70,13 +72,13 @@ export default function PartnerLiveTracker({ children }: { children: React.React
       ready = false;
       sent = null;
       socket.emit("identity", driverId);
-      socket.timeout(5000).emit("partner-availability", { available: online }, (err: Error | null, approved: boolean) => {
+      socket.timeout(5000).emit("partner-availability", { available }, (err: Error | null, approved: boolean) => {
         if (disposed || generation !== attempt) return;
         if (err || !approved) {
           setPresence("unavailable");
           return;
         }
-        setPresence(online ? "online" : "offline");
+        setPresence(available ? "online" : "offline");
         ready = true;
         publish();
       });
@@ -111,7 +113,7 @@ export default function PartnerLiveTracker({ children }: { children: React.React
     const heartbeat = setInterval(() => {
       if (!socket.connected) return;
       if (!ready) identify();
-      else if (online) socket.emit("partner-heartbeat");
+      else if (available) socket.emit("partner-heartbeat");
     }, 15_000);
 
     return () => {
@@ -122,10 +124,10 @@ export default function PartnerLiveTracker({ children }: { children: React.React
       socket.off("disconnect", disconnect);
       socket.off("admin-action", handleAdminAction);
     };
-  }, [driverId, active, online]);
+  }, [driverId, active, online, available]);
 
   useEffect(() => {
-    if (error && error.code !== error.POSITION_UNAVAILABLE) {
+    if (error && error.code !== 2) {
       console.warn("Partner location unavailable:", error.message);
     }
   }, [error]);
