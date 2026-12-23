@@ -17,7 +17,6 @@ const PUBLIC_PREFIXES = ["/share/"];
 const PUBLIC_API_PREFIXES = [
   "/api/auth",
   "/api/contact",
-  "/api/payment/verify",
   "/api/weather",
   "/api/socket/connect",
 ];
@@ -34,10 +33,11 @@ export async function middleware(req: NextRequest) {
     return NextResponse.next();
   }
 
+  if (pathname === "/api/payment/webhook" && req.method === "POST") return NextResponse.next();
+
   // 1.5 CSRF Protection: Validate Origin/Referer for state-changing requests
   if (req.method !== "GET" && req.method !== "OPTIONS") {
-    // Skip CSRF for webhooks that expect external origins
-    if (!pathname.startsWith("/api/payment/verify")) {
+    {
       const origin = req.headers.get("origin");
       const referer = req.headers.get("referer");
       const host = req.headers.get("host");
