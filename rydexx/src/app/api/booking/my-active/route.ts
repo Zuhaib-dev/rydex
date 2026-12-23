@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
 export const dynamic = "force-dynamic";
+import { bookingView, vehicleFields } from "@/lib/bookingPrivacy";
 import connectDb from "@/lib/db";
 import Booking from "@/models/booking.model";
-import User from "@/models/user.model";
-import Vehicle from "@/models/vehicle.model";
+import "@/models/user.model";
+import "@/models/vehicle.model";
 import { auth } from "@/lib/auth";
 
 export async function GET() {
@@ -20,9 +21,9 @@ export async function GET() {
     },
   })
     .sort({ createdAt: -1 })
-    .populate("driver", "name email mobileNumber ratingAverage ratingCount image")
-    .populate("vehicle")
+    .populate("driver", "name mobileNumber ratingAverage ratingCount image")
+    .populate("vehicle", vehicleFields)
     .lean();
 
-  return NextResponse.json({ booking });
+  return NextResponse.json({ booking: booking ? bookingView(booking, true) : null });
 }

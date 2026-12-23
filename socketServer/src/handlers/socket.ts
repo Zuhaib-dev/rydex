@@ -121,6 +121,7 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
 
   io.on("connection", (socket: SocketWithUser) => {
     incrementCronConnectionCount();
+    if (socket.userId) void socket.join(`user-${socket.userId}`);
 
     socket.on("identity", async (userId: string) => {
       // The ID is only a claim; the signed handshake is the authority.

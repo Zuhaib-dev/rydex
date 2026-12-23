@@ -24,7 +24,7 @@ export async function POST(
 
     // Verify participant is triggering the SOS (user/passenger or driver/partner)
     const isUser = booking.user.toString() === session.user.id;
-    const isDriver = booking.driver.toString() === session.user.id;
+    const isDriver = booking.driver?.toString() === session.user.id;
 
     if (!isUser && !isDriver) {
       return NextResponse.json({ message: "Forbidden" }, { status: 403 });
@@ -42,8 +42,8 @@ export async function POST(
       sosTriggeredAt: booking.sosTriggeredAt,
     });
 
-    return NextResponse.json({ success: true, booking });
-  } catch (error: any) {
+    return NextResponse.json({ success: true });
+  } catch (error) {
     console.error("POST /api/booking/[id]/sos error:", error);
     return NextResponse.json({ message: "Internal server error" }, { status: 500 });
   }

@@ -33,6 +33,7 @@ export async function GET(req: Request) {
       path: "driver",
       select: "name",
     })
+    .select("-pickupOtp -dropOtp -pickupOtpExpires -dropOtpExpires -attemptedDrivers")
     .sort({ createdAt: -1 })
     .skip(skip)
     .limit(limit)

@@ -9,13 +9,19 @@ import {
   radiusKm,
 } from "@/lib/matching/config";
 import Vehicle from "@/models/vehicle.model";
-import User from "@/models/user.model";
+
 import type { LngLat } from "@/lib/matching/geo";
-import { estimateRoadDistanceMeters } from "@/lib/matching/geo";
+import { auth } from "@/lib/auth";
+import { isRateLimited } from "@/lib/rateLimit";
 import { nearbyVehiclesSchema } from "@/lib/validations/vehicle";
 
 export async function POST(req: NextRequest) {
   try {
+    const session = await auth();
+    if (!session?.user?.id) return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
+    if (await isRateLimited(`nearby:${session.user.id}`, 120, 60)) {
+      return NextResponse.json({ message: "Too many searches" }, { status: 429 });
+    }
     await connectDb();
 
     const body = await req.json();
@@ -73,48 +79,22 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const partner = await User.findById(nearest.partnerId).select("activeVehicleId").lean();
-    const query: any = {
-      owner: nearest.partnerId,
-      status: "approved",
-      isActive: true,
-      type: resolvedType,
-    };
-    if (partner?.activeVehicleId) {
-      query._id = partner.activeVehicleId;
-    }
-    const vehicles = await Vehicle.find(query)
-      .populate(
-        "owner",
-        "name ratingAverage ratingCount praiseTags mobileNumber image location",
-      )
-      .lean();
-
-    const enriched = vehicles.map((v) => {
-      const owner = v.owner as {
-        location?: { coordinates?: LngLat };
-      };
-      const ownerCoords = owner?.location?.coordinates;
-      const distanceMeters = ownerCoords
-        ? estimateRoadDistanceMeters(pickupCoordinates, ownerCoords)
-        : nearest.roadDistanceMeters;
-
-      return {
-        ...v,
-        distanceMeters,
-        distanceKm: distanceMeters / 1000,
-        etaMinutes: nearest.etaMinutes,
-      };
-    });
-
-    enriched.sort((a, b) => (a.distanceMeters ?? 0) - (b.distanceMeters ?? 0));
+    const vehicle = await Vehicle.findOne({
+      _id: nearest.vehicleId, owner: nearest.partnerId, status: "approved",
+      isActive: true, type: resolvedType,
+    }).select("type baseFare perKmRate waitingCharge").lean();
+    const distanceMeters = Math.ceil(nearest.roadDistanceMeters / 500) * 500;
+    const enriched = vehicle ? [{
+      ...vehicle, vehicleModel: resolvedType, distanceMeters,
+      distanceKm: distanceMeters / 1000, etaMinutes: nearest.etaMinutes,
+    }] : [];
 
     return NextResponse.json({
       success: true,
       vehicles: enriched,
       nearbyCount,
       searchRadiusKm: radiusKm(radiusMeters),
-      recommendedPartnerId: nearest.partnerId,
+
     });
   } catch (error) {
     console.error("Nearby vehicles error:", error);

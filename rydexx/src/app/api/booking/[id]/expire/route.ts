@@ -1,24 +1,6 @@
-import { NextRequest, NextResponse } from "next/server";
-import connectDb from "@/lib/db";
-import Booking from "@/models/booking.model";
+import { NextResponse } from "next/server";
 
-export async function POST(
-  req: NextRequest,
-  context: { params: Promise<{ id: string }> }
-) {
-  const { id } = await context.params;
-  await connectDb();
-  const booking =await Booking.findOneAndUpdate(
-  { _id: id, status: "requested" },
-  { status: "expired" }
-);
-  if (!booking)
-    return NextResponse.json({ message: "Not found" }, { status: 404 });
-booking.status = "expired";
-
-
-
-  await booking.save();
-
-  return NextResponse.json({ success: true });
+// Expiration is owned by the dispatch worker. Riders can use cancellation.
+export function POST() {
+  return NextResponse.json({ message: "Use booking cancellation" }, { status: 410 });
 }

@@ -1,3 +1,6 @@
+import { bookingView, driverFields, vehicleFields } from "@/lib/bookingPrivacy";
+import "@/models/user.model";
+import "@/models/vehicle.model";
 import connectDb from "@/lib/db";
 import Booking from "@/models/booking.model";
 import { NextResponse, NextRequest } from "next/server";
@@ -15,7 +18,7 @@ export async function GET(
   }
 
   await connectDb();
-  const booking = await Booking.findById(id).populate("driver vehicle").lean();
+  const booking = await Booking.findById(id).populate("driver", driverFields).populate("vehicle", vehicleFields).lean();
 
   if (!booking) {
     return NextResponse.json({ message: "Booking not found" }, { status: 404 });
@@ -33,5 +36,5 @@ export async function GET(
     return NextResponse.json({ message: "Forbidden" }, { status: 403 });
   }
 
-  return NextResponse.json(booking);
+  return NextResponse.json(bookingView(booking, isUser));
 }

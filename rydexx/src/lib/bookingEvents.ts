@@ -1,3 +1,4 @@
+import { bookingView } from "./bookingPrivacy";
 import connectDb from "./db";
 import Booking from "@/models/booking.model";
 import { notifyAdminDashboard } from "./adminEvents";
@@ -98,7 +99,7 @@ async function dispatchBookingEvent(
       ? emitToSocketServer({
           userId,
           event,
-          data,
+          data: bookingView(data, true),
           bookingId,
         })
       : Promise.resolve(),
@@ -106,7 +107,7 @@ async function dispatchBookingEvent(
       ? emitToSocketServer({
           userId: driverId,
           event,
-          data,
+          data: bookingView(data, false),
           bookingId,
         })
       : Promise.resolve(),

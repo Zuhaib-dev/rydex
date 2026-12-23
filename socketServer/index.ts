@@ -279,7 +279,9 @@ export async function handleEmitPayload(payload: {
     }
   }
 
-  if (bookingRoomId) {
+  // Personal payloads can carry rider-only data. Never mirror them into
+  // the shared ride room or to drivers who are no longer assigned.
+  if (bookingRoomId && !userId) {
     emitToBookingRoom(bookingRoomId, event, data);
   }
 

@@ -1,3 +1,4 @@
+import { bookingView } from "@/lib/bookingPrivacy";
 import type { Document } from "mongoose";
 import { emitToSocketServer } from "@/lib/socketServer";
 import { emitBookingUpdated } from "@/lib/bookingEvents";
@@ -19,7 +20,6 @@ export function buildDispatchMeta(match: MatchedPartner, radiusMeters: number) {
     radiusMeters,
     radiusKm: radiusKm(radiusMeters),
     expiresAt: Date.now() + MATCH_ACCEPT_TIMEOUT_MS,
-    partnerName: match.name,
     vehicleType: match.vehicleType,
   };
 }
@@ -38,7 +38,8 @@ export async function dispatchBookingToPartner(
       : (booking as unknown as Record<string, unknown>);
 
   const payload = {
-    ...base,
+    ...bookingView(base, false),
+    driver: match.partnerId,
     dispatch,
   };
 

@@ -18,7 +18,6 @@ const PUBLIC_API_PREFIXES = [
   "/api/auth",
   "/api/contact",
   "/api/payment/verify",
-  "/api/vehicles/nearby",
   "/api/weather",
   "/api/socket/connect",
   "/api/booking/expire-stale",
