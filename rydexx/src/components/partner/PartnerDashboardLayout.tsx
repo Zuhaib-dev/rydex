@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef } from "react";
-import useSWR from "swr";
+import { OfferCard, Offers, useOffers } from "./DriverOffers";
 import { usePathname } from "next/navigation";
 import Nav from "@/components/landing/sections/Nav";
 import Ticker from "@/components/landing/sections/Ticker";
@@ -17,7 +17,7 @@ import {
   Map as MapIcon,
 } from "lucide-react";
 
-const fetcher = (url: string) => fetch(url).then(res => res.json());
+
 
 const LINKS = [
   { href: "/partner", label: "Overview", code: "00", icon: LayoutGrid, exact: true },
@@ -32,12 +32,8 @@ const LINKS = [
 export default function PartnerDashboardLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   
-  // Global polling for pending requests
-  const { data } = useSWR("/api/partner/bookings/pending", fetcher, {
-    refreshInterval: 30_000,
-    revalidateOnFocus: true,
-  });
-  const pendingRequests = data?.bookings || [];
+  const offers = useOffers(pathname !== "/partner/active-ride");
+  const pendingRequests = offers.offers;
   const prevCount = useRef(0);
 
   useEffect(() => {
@@ -87,12 +83,18 @@ export default function PartnerDashboardLayout({ children }: { children: React.R
   }, [pendingRequests.length]);
 
   // Do not show the layout wrapper on the active-ride map screen
-  if (pathname === "/partner" || pathname === "/partner/active-ride") {
+  if (pathname === "/partner/active-ride") {
     return <>{children}</>;
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-background text-foreground">
+    <Offers.Provider value={offers}>
+      {pendingRequests[0] && pathname !== "/partner/pending-requests" && (
+        <aside aria-label="Incoming request" className="fixed inset-x-3 bottom-[max(12px,env(safe-area-inset-bottom))] z-[1000] mx-auto max-h-[82dvh] max-w-md overflow-y-auto overscroll-contain rounded-3xl shadow-2xl lg:left-auto lg:right-6 lg:w-[400px]">
+          <OfferCard offer={pendingRequests[0]} key={pendingRequests[0]._id}/>
+        </aside>
+      )}
+      {pathname === "/partner" ? children : <div className="min-h-screen flex flex-col bg-background text-foreground">
       <Ticker />
       <Nav onAuthRequired={() => {}} />
       <div className="mx-auto w-full max-w-[1400px] px-5 sm:px-8 py-6 grid grid-cols-1 lg:grid-cols-[260px_1fr] gap-6 flex-1">
@@ -135,6 +137,7 @@ export default function PartnerDashboardLayout({ children }: { children: React.R
         </main>
       </div>
       <Foot />
-    </div>
+    </div>}
+    </Offers.Provider>
   );
 }

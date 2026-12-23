@@ -3,7 +3,6 @@
 import { useSession, signOut } from "next-auth/react";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import toast from "react-hot-toast";
-import { mutate } from "swr";
 import { triggerHapticFeedback, playNotificationSound } from "@/lib/chatEffects";
 import { getSocket } from "@/lib/socket";
 
@@ -109,13 +108,6 @@ export default function PartnerLiveTracker({ children }: { children: React.React
 
     socket.on("admin-action", handleAdminAction);
 
-    const handleNewBooking = () => {
-      // The partner is notified immediately by Socket.IO; revalidate both the
-      // navigation badge and the open request list without waiting for polling.
-      void mutate("/api/partner/bookings/pending");
-    };
-    socket.on("new-booking", handleNewBooking);
-
     const heartbeat = setInterval(() => {
       if (!socket.connected) return;
       if (!ready) identify();
@@ -129,7 +121,6 @@ export default function PartnerLiveTracker({ children }: { children: React.React
       socket.off("connect", identify);
       socket.off("disconnect", disconnect);
       socket.off("admin-action", handleAdminAction);
-      socket.off("new-booking", handleNewBooking);
     };
   }, [driverId, active, online]);
 

@@ -1,3 +1,4 @@
+import { MATCH_ACCEPT_TIMEOUT_MS } from "@/lib/matching/config";
 import { auth } from "@/lib/auth";
 import connectDb from "@/lib/db";
 import Booking from "@/models/booking.model";
@@ -11,7 +12,7 @@ export async function GET() {
     /* ===== AUTH CHECK ===== */
     const session = await auth();
 
-    if (!session || !session.user) {
+    if (!session?.user?.id) {
       return NextResponse.json(
         { message: "Unauthorized" },
         { status: 401 }
@@ -31,6 +32,7 @@ export async function GET() {
     const bookings = await Booking.find({
       driver: vendorId,
       status: "requested",
+      driverAssignedAt: { $gt: new Date(Date.now() - MATCH_ACCEPT_TIMEOUT_MS) },
     })
       .sort({ createdAt: -1 })
       .select(
@@ -38,7 +40,7 @@ export async function GET() {
       );
 
     return NextResponse.json({
-      bookings,
+      bookings, serverTime: Date.now(),
     });
 
   } catch (error) {

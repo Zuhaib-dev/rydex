@@ -81,6 +81,9 @@ it("books once, accepts, selects cash and completes both OTP legs with private r
   const context = { params: Promise.resolve({ id: booking._id }) };
   expect((await accept(request(), context)).ok).toBe(false);
   caller = String(driver);
+  await Booking.updateOne({_id:booking._id}, {driverAssignedAt:new Date(Date.now()-41000)});
+  expect((await accept(request(), context)).status).toBe(409);
+  await Booking.updateOne({_id:booking._id}, {driverAssignedAt:new Date()});
   expect((await accept(request(), context)).ok).toBe(true);
   caller = String(rider);
   expect((await cash(request({ method: "cash" }), context)).ok).toBe(true);

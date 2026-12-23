@@ -1,3 +1,4 @@
+import { MATCH_ACCEPT_TIMEOUT_MS } from "@/lib/matching/config";
 import connectDb from "@/lib/db";
 import Booking from "@/models/booking.model";
 import { emitBookingUpdated } from "@/lib/bookingEvents";
@@ -17,7 +18,8 @@ export async function POST(
   }
 
   const booking = await Booking.findOneAndUpdate(
-    { _id: id, driver: session.user.id, status: "requested" },
+    { _id: id, driver: session.user.id, status: "requested",
+      driverAssignedAt: { $gt: new Date(Date.now() - MATCH_ACCEPT_TIMEOUT_MS) } },
     { $set: { status: "awaiting_payment", paymentDeadline: new Date(Date.now() + 5 * 60_000) } },
     { returnDocument: "after" },
   );
