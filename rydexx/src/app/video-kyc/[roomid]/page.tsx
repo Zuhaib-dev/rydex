@@ -23,7 +23,7 @@ export default function VideoKYCRoom() {
   const { roomid } = useParams<{ roomid: string }>();
   const { userData } = useSelector((state: RootState) => state.user);
   const containerRef = useRef<HTMLDivElement>(null);
-  const zpRef = useRef<any>(null);
+  const zpRef = useRef<{ destroy(): void } | null>(null);
   const router = useRouter();
 
   const [callState, setCallState] = useState<CallState>("idle");
@@ -62,25 +62,10 @@ export default function VideoKYCRoom() {
         return;
       }
 
-      const appId = Number(process.env.NEXT_PUBLIC_ZEGO_APP_ID);
-      const serverSecret = process.env.NEXT_PUBLIC_ZEGO_SERVER_SECRET;
-
-      if (!appId || !serverSecret) {
-        console.error("Missing Zego environment variables!");
-        setCallState("idle");
-        isInitializing.current = null;
-        return;
-      }
-
-      const userID = userData?._id?.toString() || Math.random().toString(36).substring(7);
-      const userName = userData?.name || `Guest-${userID}`;
-
-      const kitToken = ZegoUIKitPrebuilt.generateKitTokenForTest(
-        appId,
-        serverSecret,
-        roomid,
-        userID,
-        userName
+      const { data } = await axios.post("/api/video-kyc/token", { room: roomid });
+      if (isInitializing.current !== callId || !containerRef.current) return;
+      const kitToken = ZegoUIKitPrebuilt.generateKitTokenForProduction(
+        data.appId, data.token, roomid, data.userId, userData?.name || "Participant",
       );
 
       const zp = ZegoUIKitPrebuilt.create(kitToken);
