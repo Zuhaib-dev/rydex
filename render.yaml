@@ -4,7 +4,8 @@ services:
     env: node
     region: oregon
     rootDir: socketServer
-    buildCommand: npm install && npm run build
+    # postinstall compiles the socket server.
+    buildCommand: npm ci --omit=dev
     startCommand: npm start
     envVars:
       - key: NODE_ENV
