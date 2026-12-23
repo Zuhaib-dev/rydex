@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import mongoose from "mongoose";
-import axios from "axios";
+import Redis from "ioredis";
 import fs from "fs";
 import path from "path";
 
@@ -35,7 +35,7 @@ const DRIVER_EMAIL = "test-driver-e2e@example.com";
 
 let testRiderId: string = "";
 let testDriverId: string = "";
-let testVehicleId: string = "";
+
 
 test.describe("Rydex Booking Flow E2E Tests", () => {
   
@@ -93,18 +93,17 @@ test.describe("Rydex Booking Flow E2E Tests", () => {
       status: "approved",
       isActive: true,
     });
-    testVehicleId = vehicle._id.toString();
+    await User.updateOne({_id: driver._id}, {activeVehicleId: vehicle._id});
 
     // Seed location in Redis if available
     try {
-      const RedisModule = require("ioredis");
       const redisUrl = process.env.REDIS_URL || "redis://127.0.0.1:6379";
-      const redis = new RedisModule(redisUrl);
+      const redis = new Redis(redisUrl);
       await redis.geoadd("driver:locations:active", 74.7979, 33.9189, testDriverId);
       await redis.quit();
       console.log("[E2E Seed] Successfully populated Redis location");
-    } catch (err: any) {
-      console.warn("[E2E Seed] Redis geolocation seed skipped or failed (falling back to Mongo):", err.message);
+    } catch (err) {
+      console.warn("[E2E Seed] Redis geolocation seed skipped or failed (falling back to Mongo):", String(err));
     }
   });
 
@@ -116,9 +115,8 @@ test.describe("Rydex Booking Flow E2E Tests", () => {
     await Booking.deleteMany({ user: testRiderId });
 
     try {
-      const RedisModule = require("ioredis");
       const redisUrl = process.env.REDIS_URL || "redis://127.0.0.1:6379";
-      const redis = new RedisModule(redisUrl);
+      const redis = new Redis(redisUrl);
       await redis.zrem("driver:locations:active", testDriverId);
       await redis.quit();
     } catch {}
@@ -154,7 +152,7 @@ test.describe("Rydex Booking Flow E2E Tests", () => {
     await page.goto("/user/book");
 
     // Select vehicle category "Car"
-    const carCategoryButton = page.locator("button:has-text('Car')");
+    const carCategoryButton = page.getByRole("button", {name: /^Car\b/});
     await expect(carCategoryButton).toBeVisible();
     await carCategoryButton.click();
 
@@ -172,22 +170,19 @@ test.describe("Rydex Booking Flow E2E Tests", () => {
     await expect(chanaporaDrop).toBeVisible();
     await chanaporaDrop.click();
 
-    // Search Rates & Drivers
-    const searchButton = page.locator("button:has-text('Search Rates & Drivers')");
+    // See rides and prices
+    const searchButton = page.locator("button:has-text('See rides and prices')");
     await expect(searchButton).toBeVisible();
     await searchButton.click();
 
     // 3. Discovery Page verification
     await page.waitForURL(/\/user\/search/);
     
-    // Verify that our seeded "Model S E2E Mock" vehicle shows up
-    const quoteCard = page.locator("div:has(h3:has-text('Model S E2E Mock'))");
-    await expect(quoteCard.first()).toBeVisible({ timeout: 10000 });
-
-    // Click "Book" on the quote card
-    const bookButton = quoteCard.locator("button:has-text('Book')").first();
-    await expect(bookButton).toBeVisible();
-    await bookButton.click();
+    await expect(page.getByRole("heading", {name: "Choose your ride"})).toBeVisible();
+    await expect(page.getByText("Model S E2E Mock")).toHaveCount(0);
+    const review = page.getByRole("button", {name:/Review fare/});
+    await expect(review).toBeEnabled({timeout:10000});
+    await review.click();
 
     // 4. Checkout Page
     await page.waitForURL(/\/checkout/);
@@ -197,9 +192,9 @@ test.describe("Rydex Booking Flow E2E Tests", () => {
     await requestRideButton.click();
 
     // Verify status changes to "requested" (spinner shown)
-    await expect(page.locator("text=Searching nearby riders…").first()).toBeVisible();
+    await expect(page.locator("text=Finding your driver").first()).toBeVisible();
 
-    // 5. Driver accept simulation (via direct DB edit & websocket event emit)
+    // 5. Driver accept simulation (via the isolated test database)
     // Find the requested booking
     const activeBooking = await Booking.findOne({
       user: testRiderId,
@@ -214,23 +209,8 @@ test.describe("Rydex Booking Flow E2E Tests", () => {
       paymentDeadline: new Date(Date.now() + 5 * 60 * 1000)
     });
 
-    // Notify client via websocket bridge
-    const socketServerUrl = process.env.NEXT_PUBLIC_SOCKET_SERVER || "http://localhost:8000";
-    await axios.post(`${socketServerUrl}/emit`, {
-      userId: testRiderId,
-      event: "booking-updated",
-      data: {
-        bookingId,
-        status: "awaiting_payment",
-        eventId: `e2e-${Date.now()}`,
-        at: Date.now()
-      },
-      bookingId
-    });
-
-    // 6. Checkout Payment Step Verification
-    // Expect select payment title to appear
-    await expect(page.locator("text=Select Payment")).toBeVisible({ timeout: 10000 });
+    // No socket event here. The checkout recovery check must pick up the accepted ride.
+    await expect(page.getByText("Select Payment")).toBeVisible({timeout: 18000});
 
     // Choose cash payment option
     const cashOption = page.locator("button:has-text('Cash')");
