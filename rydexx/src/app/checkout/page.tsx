@@ -250,6 +250,11 @@ function CheckoutContent() {
   const [matchSearch, setMatchSearch] = useState<MatchUpdate>({});
   const [delayed, setDelayed] = useState(false);
   const version = useRef(0);
+  const panel = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (status !== "idle") panel.current?.scrollIntoView({block: "start", behavior: "instant"});
+  }, [status]);
 
   const [, setLiveBooking] = useState<{
     _id: string;
@@ -334,7 +339,7 @@ function CheckoutContent() {
             setHasPass(true);
           }
         }
-      } catch (err) {}
+      } catch {}
 
       try {
         const wRes = await fetch("/api/wallet/balance");
@@ -342,7 +347,7 @@ function CheckoutContent() {
         if (wData.success) {
           setWalletBalance(wData.balance);
         }
-      } catch (err) {}
+      } catch {}
 
       setBootstrapped(true);
     })().catch(() => { setBootstrapped(true); alert("Unable to refresh booking. Please retry."); });
@@ -573,11 +578,12 @@ function CheckoutContent() {
 
           {/* ══ RIGHT — STATUS PANEL ══ */}
           <motion.div
+            ref={panel}
             layout
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.14, duration: 0.5, ease: [0.22, 1, 0.36, 1], layout: { type: "spring", stiffness: 300, damping: 30 } }}
-            className={`bg-white rounded-3xl border border-zinc-200 overflow-hidden shadow-sm flex flex-col ${status === "idle" ? "" : "order-first lg:order-last"}`}
+            className={`scroll-mt-6 bg-white rounded-3xl border border-zinc-200 overflow-hidden shadow-sm flex flex-col ${status === "idle" ? "" : "order-first lg:order-last"}`}
           >
             <motion.div layout className="h-1 bg-zinc-900" />
 

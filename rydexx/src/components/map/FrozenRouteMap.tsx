@@ -377,7 +377,7 @@ export default function FrozenRouteMap({
       )}
 
       {/* Floating Simulation Trigger Button */}
-      {!showSimControls && (
+      {process.env.NODE_ENV !== "production" && !showSimControls && (
         <button
           onClick={handleStartSimulation}
           className="absolute bottom-4 right-4 z-40 bg-zinc-950 hover:bg-zinc-900 border border-zinc-800 text-white px-4 py-2.5 rounded-2xl shadow-xl flex items-center gap-2 text-xs font-bold transition-all hover:scale-105"
