@@ -1,73 +1,28 @@
-import { NextRequest, NextResponse } from "next/server";
+import mongoose from "mongoose";
 import connectDb from "@/lib/db";
 import Booking from "@/models/booking.model";
 import { emitBookingUpdated } from "@/lib/bookingEvents";
-import { getRedisClient } from "@/lib/redis";
 import { auth } from "@/lib/auth";
 import { creditWallet } from "@/lib/wallet";
 
-export async function POST(
-  req: NextRequest,
-  context: { params: Promise<{ id: string }> }
-) {
+export async function POST(_req: Request, context: { params: Promise<{ id: string }> }) {
   const { id } = await context.params;
+  const user = (await auth())?.user?.id;
+  if (!user) return Response.json({ message: "Unauthorized" }, { status: 401 });
   await connectDb();
-
-  // ── Auth guard ───────────────────────────────────────────────
-  const session = await auth();
-  if (!session?.user?.id) {
-    return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
-  }
-
-  // Atomically cancel — only if the booking belongs to this user AND is in a cancellable state
-  const booking = await Booking.findOneAndUpdate(
-    { 
-      _id: id, 
-      user: session.user.id, 
-      status: { $in: ["requested", "awaiting_payment", "payment", "confirmed", "arriving"] } 
-    },
-    { status: "cancelled" },
-    { new: true }
-  );
-
-  if (!booking) {
-    return NextResponse.json(
-      { message: "Booking not found or cannot be cancelled" },
-      { status: 404 }
-    );
-  }
-
-  // Release Redis driver lock if there was a driver assigned
-  if (booking.driver) {
-    try {
-      const redis = getRedisClient();
-      await redis.del(`lock:driver:${String(booking.driver)}`);
-    } catch (err) {
-      console.warn("Failed to delete redis lock on cancel:", err);
+  const booking = await mongoose.connection.transaction(async session => {
+    const ride = await Booking.findOneAndUpdate({
+      _id: id, user, status: { $in: ["scheduled", "requested", "awaiting_payment", "confirmed", "arriving"] },
+      // A pass awaiting redemption after drop-off is no longer cancellable.
+      startedAt: null,
+    }, { status: "cancelled" }, { returnDocument: "after", session });
+    if (ride?.paymentStatus === "paid" && ride.fare > 0) {
+      await creditWallet(user, ride.fare, "Refund for cancelled ride #" + id.slice(-6).toUpperCase(), id, session);
     }
-  }
-
-  // Refund to wallet if already paid via online or wallet
-  if (booking.paymentStatus === "paid" && (booking.paymentMethod === "online" || booking.paymentMethod === "wallet")) {
-    try {
-      await creditWallet(
-        session.user.id,
-        booking.fare,
-        `Refund for cancelled ride #${booking._id.toString().slice(-6).toUpperCase()}`,
-        booking._id
-      );
-    } catch (err) {
-      console.error("Failed to process wallet refund on cancel:", err);
-    }
-  }
-
-  // No second save — findOneAndUpdate already persisted the status change atomically
-
-  await emitBookingUpdated(booking, {
-    bookingId: booking._id,
-    status: "cancelled",
+    return ride;
   });
-
-  return NextResponse.json({ success: true });
+  if (!booking) return Response.json({ message: "Ride cannot be cancelled" }, { status: 409 });
+  booking.$session(null);
+  await emitBookingUpdated(booking);
+  return Response.json({ success: true });
 }
-

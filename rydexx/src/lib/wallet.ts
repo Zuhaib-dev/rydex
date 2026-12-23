@@ -15,9 +15,10 @@ export async function creditWallet(
   userId: string | mongoose.Types.ObjectId,
   amount: number,
   reason: string,
-  bookingId?: string | mongoose.Types.ObjectId
+  bookingId?: string | mongoose.Types.ObjectId,
+  session?: mongoose.ClientSession
 ) {
-  if (amount <= 0) throw new Error("Amount must be greater than zero");
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error("Amount must be greater than zero");
   await connectDb();
 
   const transaction = {
@@ -34,7 +35,7 @@ export async function creditWallet(
       $inc: { balance: amount },
       $push: { transactions: transaction },
     },
-    { new: true, upsert: true }
+    { returnDocument: "after", upsert: true, session }
   );
 
   return wallet;
@@ -44,9 +45,10 @@ export async function debitWallet(
   userId: string | mongoose.Types.ObjectId,
   amount: number,
   reason: string,
-  bookingId?: string | mongoose.Types.ObjectId
+  bookingId?: string | mongoose.Types.ObjectId,
+  session?: mongoose.ClientSession
 ) {
-  if (amount <= 0) throw new Error("Amount must be greater than zero");
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error("Amount must be greater than zero");
   await connectDb();
 
   const transaction = {
@@ -64,7 +66,7 @@ export async function debitWallet(
       $inc: { balance: -amount },
       $push: { transactions: transaction },
     },
-    { new: true }
+    { returnDocument: "after", session }
   );
 
   if (!wallet) {
