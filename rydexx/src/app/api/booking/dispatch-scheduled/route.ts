@@ -16,7 +16,7 @@ import { notifyAdminDashboard } from "@/lib/adminEvents";
 export async function POST(req: NextRequest) {
   // ── Internal auth ─────────────────────────────────────────────
   const secret = process.env.CASCADE_INTERNAL_SECRET;
-  if (secret && req.headers.get("x-cascade-secret") !== secret) {
+  if (!secret || req.headers.get("x-cascade-secret") !== secret) {
     return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
   }
 
@@ -67,22 +67,21 @@ export async function POST(req: NextRequest) {
 
       if (matchedPartner) {
         // Update booking state
-        booking.driver = matchedPartner.match.partnerId as any;
-        booking.vehicle = matchedPartner.match.vehicleId as any;
-        booking.driverMobileNumber = matchedPartner.match.mobileNumber;
-        booking.driverAssignedAt = new Date();
-        booking.status = "requested";
-        booking.matchRadiusMeters = matchedPartner.radiusMeters;
-        booking.matchRadiusTierIndex = matchedPartner.tierIndex;
-        if (!booking.attemptedDrivers.includes(matchedPartner.match.partnerId as any)) {
-          booking.attemptedDrivers.push(matchedPartner.match.partnerId as any);
-        }
-
-        await booking.save();
+        const { match, radiusMeters, tierIndex } = matchedPartner;
+        const assigned = await Booking.findOneAndUpdate(
+          { _id: booking._id, status: "scheduled" },
+          { $set: {
+            status: "requested", driver: match.partnerId, vehicle: match.vehicleId,
+            driverMobileNumber: match.mobileNumber, driverAssignedAt: new Date(),
+            matchRadiusMeters: radiusMeters, matchRadiusTierIndex: tierIndex,
+          }, $addToSet: { attemptedDrivers: match.partnerId } },
+          { returnDocument: "after" },
+        );
+        if (!assigned) continue;
 
         // Dispatch via socket to the driver
         await dispatchBookingToPartner(
-          booking,
+          assigned,
           matchedPartner.match,
           matchedPartner.radiusMeters
         );

@@ -20,8 +20,6 @@ const PUBLIC_API_PREFIXES = [
   "/api/payment/verify",
   "/api/weather",
   "/api/socket/connect",
-  "/api/booking/expire-stale",
-  "/api/booking/dispatch-scheduled",
 ];
 
 export async function middleware(req: NextRequest) {
@@ -65,6 +63,16 @@ export async function middleware(req: NextRequest) {
       }
     }
   }
+
+  // Worker requests have no browser session. Restrict this exception to
+  // authenticated POSTs to the three dispatch endpoints.
+  const job = pathname === "/api/booking/expire-stale" || pathname === "/api/booking/dispatch-scheduled";
+  const cascade = /^\/api\/booking\/[a-f0-9]{24}\/cascade$/i.test(pathname);
+  const secret = process.env.CASCADE_INTERNAL_SECRET;
+  if (req.method === "POST" && (job || cascade) && secret && req.headers.get("x-cascade-secret") === secret) {
+    return NextResponse.next();
+  }
+  if (job) return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
 
   // 2. Allow public routes and public API routes
   if (

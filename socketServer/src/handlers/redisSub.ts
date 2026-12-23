@@ -122,10 +122,9 @@ export function setupRedisSub(onSocketEmit?: (payload: any) => Promise<void>) {
         );
       } catch (err: any) {
         console.warn(`[RedisDispatch] Cascade error for booking ${bookingId}:`, err.message);
-      } finally {
-        // Clean up companion key
-        await redisPub.del(`dispatch:driver:${bookingId}`).catch(() => {});
       }
+      // The companion key expires by itself. A successful cascade may
+      // already have replaced it with the next driver's ID.
     }
   });
 }

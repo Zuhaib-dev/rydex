@@ -16,30 +16,12 @@ export async function POST(
     return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
   }
 
-  const booking = await Booking.findById(id);
-  if (!booking)
-    return NextResponse.json({ message: "Not found" }, { status: 404 });
-
-  if (String(booking.driver) !== String(session.user.id)) {
-    return NextResponse.json({ message: "Forbidden" }, { status: 403 });
-  }
-
-  if (booking.status !== "confirmed") {
-    return NextResponse.json(
-      { message: "Booking must be confirmed before driver can arrive" },
-      { status: 409 },
-    );
-  }
-
-  booking.status = "arriving";
-  booking.arrivingAt = new Date();
-
-  await booking.save();
-
-  await emitBookingUpdated(booking, {
-    bookingId: booking._id,
-    status: "arriving",
-  });
-
+  const booking = await Booking.findOneAndUpdate(
+    { _id: id, driver: session.user.id, status: "confirmed" },
+    { $set: { status: "arriving", arrivingAt: new Date() } },
+    { returnDocument: "after" },
+  );
+  if (!booking) return NextResponse.json({ message: "Ride no longer available" }, { status: 409 });
+  await emitBookingUpdated(booking, { status: booking.status });
   return NextResponse.json({ success: true });
 }

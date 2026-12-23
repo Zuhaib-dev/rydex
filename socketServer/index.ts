@@ -340,7 +340,7 @@ export async function handleEmitPayload(payload: {
       } catch (err: any) {
         console.warn(`[InMemoryTimer] Cascade error for booking ${bookingId}:`, err.message);
       } finally {
-        activeTimers.delete(bookingId);
+        if (activeTimers.get(bookingId) === timer) activeTimers.delete(bookingId);
       }
     }, 40000);
 
@@ -349,7 +349,7 @@ export async function handleEmitPayload(payload: {
     const bookingId = String(data.bookingId);
     const status = String(data.status);
 
-    if (status !== "requested" && activeTimers.has(bookingId)) {
+    if (!data.previousOffer && status !== "requested" && activeTimers.has(bookingId)) {
       console.log(`Clearing matchmaking timer for booking ${bookingId} (status updated to ${status})`);
       clearTimeout(activeTimers.get(bookingId)!);
       activeTimers.delete(bookingId);

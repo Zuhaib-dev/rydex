@@ -23,15 +23,15 @@ export async function POST(
     const body = await req.json();
     const { driverId } = body;
 
-    if (!driverId) {
+    if (typeof driverId !== "string" || !/^[a-f0-9]{24}$/i.test(driverId)) {
       return NextResponse.json(
         { message: "driverId is required" },
         { status: 400 },
       );
     }
 
-    const session = await auth();
     const internal = isInternalCascade(req);
+    const session = internal ? null : await auth();
 
     if (!internal) {
       if (!session?.user?.id) {

@@ -66,6 +66,7 @@ export async function dispatchBookingToPartner(
       data: {
         bookingId: String(booking._id),
         status: "expired",
+        previousOffer: true,
         eventId: `expired-${Date.now()}`,
       },
     });

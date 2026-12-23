@@ -134,17 +134,16 @@ export async function cascadeBooking(bookingId: string, currentDriverId: string)
         }
 
         if (match) {
-          booking.driver = new mongoose.Types.ObjectId(match.partnerId);
-          booking.vehicle = new mongoose.Types.ObjectId(match.vehicleId);
-          booking.driverMobileNumber = match.mobileNumber;
-          booking.driverAssignedAt = new Date();
-          booking.matchRadiusMeters = radiusMeters;
-          booking.matchRadiusTierIndex = tierIndex;
-          booking.attemptedDrivers.push(
-            new mongoose.Types.ObjectId(match.partnerId),
+          const assigned = await Booking.findOneAndUpdate(
+            { _id: bookingId, driver: oldDriverId, status: "requested" },
+            { $set: {
+              driver: match.partnerId, vehicle: match.vehicleId,
+              driverMobileNumber: match.mobileNumber, driverAssignedAt: new Date(),
+              matchRadiusMeters: radiusMeters, matchRadiusTierIndex: tierIndex,
+            }, $addToSet: { attemptedDrivers: { $each: [oldDriverId, match.partnerId] } } },
+            { returnDocument: "after" },
           );
-          booking.status = "requested";
-          await booking.save();
+          if (!assigned) return { success: false, message: "Offer already processed" };
 
           span.setAttributes({
             "match.driver_id": match.partnerId,
@@ -157,7 +156,7 @@ export async function cascadeBooking(bookingId: string, currentDriverId: string)
             { attributes: { "driver.id": match.partnerId, "booking.id": bookingId } },
             async (dispatchSpan) => {
               try {
-                await dispatchBookingToPartner(booking, match, radiusMeters, {
+                await dispatchBookingToPartner(assigned, match, radiusMeters, {
                   previousDriverId: oldDriverId,
                 });
               } catch (err) {
@@ -178,8 +177,11 @@ export async function cascadeBooking(bookingId: string, currentDriverId: string)
         }
 
         // No drivers found anywhere
-        booking.status = "rejected";
-        await booking.save();
+        const rejected = await Booking.findOneAndUpdate(
+          { _id: bookingId, driver: oldDriverId, status: "requested" },
+          { status: "rejected" }, { returnDocument: "after" },
+        );
+        if (!rejected) return { success: false, message: "Offer already processed" };
 
         span.setAttribute("cascade.result", "no_drivers");
 
@@ -197,7 +199,7 @@ export async function cascadeBooking(bookingId: string, currentDriverId: string)
           }
         }
 
-        await emitBookingUpdated(booking, {
+        await emitBookingUpdated(rejected, {
           bookingId: String(booking._id),
           status: "rejected",
           searchingMessage: "No drivers available in your area",
