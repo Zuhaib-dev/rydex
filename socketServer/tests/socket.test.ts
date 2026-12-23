@@ -657,6 +657,23 @@ describe("WebSocket Realtime Integration Tests", () => {
     });
   });
 
+  it("preserves other workers' active drivers when a worker starts", async () => {
+    const {connectDatabase} = await import("../src/services/db.js");
+    const {redisPub} = await import("../src/services/redis.js");
+    const driver = await User.create({
+      name:"Live Driver", email:"live@example.test", role:"partner",
+      isOnline:true, isPartnerAvailable:true, socketId:"other-worker",
+    });
+    const del = vi.spyOn(redisPub, "del");
+    try {
+      await connectDatabase();
+      expect(del).not.toHaveBeenCalledWith("driver:locations:active");
+      expect(await User.findById(driver._id).lean()).toMatchObject({
+        isOnline:true, isPartnerAvailable:true, socketId:"other-worker",
+      });
+    } finally {del.mockRestore();}
+  });
+
   it("should clean up stale drivers with expired presence in Redis", async () => {
     const driver = await User.create({
       name: "Stale Driver Joe",
