@@ -15,19 +15,24 @@ export async function GET() {
   const account = await User.findById(driver).select("activeVehicleId partnerStatus isPartnerBlocked").lean();
   if (!account || account.isPartnerBlocked) return Response.json({}, {status: 403});
 
-  const [vehicle, rides] = await Promise.all([
+  const [vehicle, totals] = await Promise.all([
     account.activeVehicleId ? Vehicle.findOne({
       _id: account.activeVehicleId, owner: driver, isActive: true, status: "approved",
     }).select("vehicleModel vehicleNumber type -_id").lean() : null,
-    Booking.find({
-      driver, status: "completed", completedAt: {$gte: shiftStart(Date.now())},
-      paymentStatus: {$in: ["cash", "paid", "pass"]},
-    }).select("paymentStatus fare partnerAmount -_id").lean(),
+    Booking.aggregate<{trips:number; cash:number; earned:number}>([
+      {$match: {
+        driver: account._id, status: "completed", completedAt: {$gte: shiftStart(Date.now())},
+        paymentStatus: {$in: ["cash", "paid", "pass"]},
+      }},
+      {$group: {
+        _id: null, trips: {$sum: 1}, earned: {$sum: "$partnerAmount"},
+        cash: {$sum: {$cond: [{$eq: ["$paymentStatus", "cash"]}, "$fare", 0]}},
+      }},
+    ]),
   ]);
-  const earned = rides.reduce((sum, ride) => sum + (ride.partnerAmount ?? 0), 0);
-  const cash = rides.reduce((sum, ride) => sum + (ride.paymentStatus === "cash" ? ride.fare : 0), 0);
+  const {earned, cash, trips} = totals[0] ?? {earned:0, cash:0, trips:0};
   return Response.json({
     approved: account.partnerStatus === "approved", vehicle,
-    earned: Number(earned.toFixed(2)), cash: Number(cash.toFixed(2)), trips: rides.length,
+    earned: Number(earned.toFixed(2)), cash: Number(cash.toFixed(2)), trips,
   }, {headers: {"Cache-Control": "private, no-store"}});
 }

@@ -246,6 +246,7 @@ BookingSchema.index({ status: 1, scheduledAt: 1 });
 BookingSchema.index({ status: 1, driverAssignedAt: 1 });
 BookingSchema.index({ user: 1, status: 1, createdAt: -1 });
 BookingSchema.index({ driver: 1, status: 1, createdAt: -1 });
+BookingSchema.index({ driver: 1, completedAt: -1 }, { partialFilterExpression: { status: "completed" } });
 
 const Booking = mongoose.models.Booking ||
   mongoose.model<IBooking>("Booking", BookingSchema);
