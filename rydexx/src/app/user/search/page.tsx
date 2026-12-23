@@ -1,21 +1,11 @@
 "use client";
 
 import { useSearchParams, useRouter } from "next/navigation";
-import { getMapProps, OLA_MAPS_API_KEY } from "@/lib/mapConfig";
-import { sortKashmirResultsFirst, KASHMIR_CENTER_LAT, KASHMIR_CENTER_LNG, KASHMIR_RADIUS_METERS } from "@/lib/kashmirBias";
-import { motion, AnimatePresence } from "framer-motion";
-import { Suspense, useState, useEffect, useMemo } from "react";
+import { Suspense, useState, useMemo } from "react";
 import dynamic from "next/dynamic";
-import {
-  ArrowLeft, MapPin,
-  Bike, Car, Truck, Clock, Route,
-  RefreshCw, Info,
-  Compass, CreditCard, Loader2
-} from "lucide-react";
-import VehicleBookingCard from "@/components/VehicleBookingCard";
+import { ArrowLeft, Bike, Car, Truck, Clock, RefreshCw, Loader2, ArrowRight, Package, BusFront } from "lucide-react";
 import { useNearbyVehicles } from "@/hooks/useNearbyVehicles";
-import { useSelector } from "react-redux";
-import { RootState } from "@/redux/store";
+import { rideOptions } from "@/lib/rideOptions";
 
 const RouteMap = dynamic(() => import("@/components/RouteMap"), { ssr: false });
 
@@ -35,22 +25,6 @@ type NearbyVehicle = {
   waitingCharge?: number;
   distanceMeters?: number;
   distanceKm?: number;
-  owner?:
-    | {
-        _id: string;
-        name: string;
-        ratingAverage?: number;
-        ratingCount?: number;
-        praiseTags?: Record<string, number>;
-      }
-    | string;
-};
-
-
-
-type MapboxFeature = {
-  place_name: string;
-  center: [number, number];
 };
 
 function parseVehicleType(value: string | null): VehicleType {
@@ -96,21 +70,16 @@ function estimateRoadKm(
 function SearchContent() {
   const params = useSearchParams();
   const router = useRouter();
-  const userData = useSelector((state: RootState) => state.user.userData);
-
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => {
-    setMounted(true);
-  }, []);
-
-  // Search parameters & address states
-  const [pickup, setPickup] = useState(params.get("pickup") || "");
-  const [drop, setDrop] = useState(params.get("drop") || "");
-  const [pickupLat, setPickupLat] = useState(Number(params.get("pickupLat")) || 0);
-  const [pickupLng, setPickupLng] = useState(Number(params.get("pickupLng")) || 0);
-  const [dropLat, setDropLat] = useState(Number(params.get("dropLat")) || 0);
-  const [dropLng, setDropLng] = useState(Number(params.get("dropLng")) || 0);
-
+  const pickup = params.get("pickup") || "";
+  const drop = params.get("drop") || "";
+  const pickupLat = Number(params.get("pickupLat"));
+  const pickupLng = Number(params.get("pickupLng"));
+  const dropLat = Number(params.get("dropLat"));
+  const dropLng = Number(params.get("dropLng"));
+  const passengers = Number(params.get("passengers")) || 1;
+  const scheduled = params.get("scheduledAt");
+  const [duration, setDuration] = useState<number>();
+  const [expanded, setExpanded] = useState(false);
   // Discovery UI States
   const [selectedType, setSelectedType] = useState<VehicleType>(
     parseVehicleType(params.get("vehicle"))
@@ -118,13 +87,6 @@ function SearchContent() {
   const [km, setKm] = useState<number | null>(null);
   const [lockingFare, setLockingFare] = useState(false);
 
-  // Autocomplete suggestions state
-  const [activeInput, setActiveInput] = useState<"pickup" | "drop" | null>(null);
-  const [suggestions, setSuggestions] = useState<{ name: string; lat: number; lng: number }[]>([]);
-  const [suggestLoading, setSuggestLoading] = useState(false);
-
-  // Bottom Sheet Height state for mobile (peeking, half-height, or fully-expanded)
-  const [paymentMethod, setPaymentMethod] = useState<"card" | "upi" | "cash">("upi");
   const [couponCode, setCouponCode] = useState("");
   const [discountAmount, setDiscountAmount] = useState(0);
   const [appliedCoupon, setAppliedCoupon] = useState<string | null>(null);
@@ -132,9 +94,6 @@ function SearchContent() {
   const [applyingCoupon, setApplyingCoupon] = useState(false);
 
   const [notification, setNotification] = useState<string | null>(null);
-  // Geo-fence state — set when quote API returns cashOnly flag
-  const [cashOnlyZone, setCashOnlyZone] = useState<{ reason: string; zoneName?: string } | null>(null);
-
   const triggerToast = (msg: string) => {
     setNotification(msg);
     setTimeout(() => setNotification(null), 4000);
@@ -146,114 +105,13 @@ function SearchContent() {
   );
   const rawTripKm = km ?? fallbackTripKm;
   const tripKm = rawTripKm !== null ? Number(rawTripKm.toFixed(1)) : null;
-  const eta = tripKm !== null ? Math.max(3, Math.round((tripKm / 25) * 60)) : null;
+  const eta = duration ?? (tripKm !== null ? Math.max(3, Math.round((tripKm / 25) * 60)) : null);
 
   const hasPickupCoordinates = Number.isFinite(pickupLat) && Number.isFinite(pickupLng) && pickupLat !== 0;
   const hasRouteCoordinates = hasPickupCoordinates && Number.isFinite(dropLat) && Number.isFinite(dropLng) && dropLat !== 0;
 
   const { areas, vehicles, nearbyCount, searchRadiusKm, availabilityError, loading, refreshingAvailability } =
     useNearbyVehicles<NearbyVehicle>(pickupLat, pickupLng, selectedType, hasPickupCoordinates);
-
-  // Autocomplete Geocoding lookup
-  const handleQueryChange = async (query: string, inputType: "pickup" | "drop") => {
-    if (inputType === "pickup") {
-      setPickup(query);
-      setPickupLat(0);
-      setPickupLng(0);
-    } else {
-      setDrop(query);
-      setDropLat(0);
-      setDropLng(0);
-    }
-
-    if (!query || query.trim().length < 1 || !OLA_MAPS_API_KEY) {
-      setSuggestions([]);
-      return;
-    }
-
-    try {
-      setSuggestLoading(true);
-      const res = await fetch(
-        `https://api.olamaps.io/places/v1/autocomplete?input=${encodeURIComponent(query.trim())}&api_key=${OLA_MAPS_API_KEY}&location=${KASHMIR_CENTER_LAT},${KASHMIR_CENTER_LNG}&radius=${KASHMIR_RADIUS_METERS}`
-      );
-      const data = await res.json();
-      if (data.predictions) {
-        const list: { name: string; lat: number; lng: number }[] = data.predictions.map((f: { description: string; geometry?: { location?: { lat: number; lng: number } } }) => {
-          return { name: f.description as string, lat: (f.geometry?.location?.lat || 0) as number, lng: (f.geometry?.location?.lng || 0) as number };
-        });
-
-        const sorted = sortKashmirResultsFirst(list).slice(0, 5);
-
-        setSuggestions(sorted);
-      }
-    } catch (err) {
-      console.warn("Geocoding failed:", err);
-    } finally {
-      setSuggestLoading(false);
-    }
-  };
-
-  // Click handler for suggestions
-  const selectSuggestion = (item: { name: string; lat: number; lng: number }) => {
-    if (activeInput === "pickup") {
-      setPickup(item.name);
-      setPickupLat(item.lat);
-      setPickupLng(item.lng);
-    } else {
-      setDrop(item.name);
-      setDropLat(item.lat);
-      setDropLng(item.lng);
-    }
-    setSuggestions([]);
-    setActiveInput(null);
-  };
-
-  const selectShortcut = (address: string, lat: number, lng: number, defaultType: "pickup" | "drop") => {
-    const targetType = activeInput || defaultType;
-    if (targetType === "pickup") {
-      setPickup(address);
-      setPickupLat(lat);
-      setPickupLng(lng);
-    } else {
-      setDrop(address);
-      setDropLat(lat);
-      setDropLng(lng);
-    }
-    triggerToast(`Set ${targetType} shortcut: ${address.split(",")[0]}`);
-  };
-
-  // Current location geolocator
-  const useCurrentLocation = () => {
-    if (!navigator.geolocation) {
-      alert("Geolocation is not supported by your browser");
-      return;
-    }
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        const { latitude, longitude } = pos.coords;
-        setPickupLat(latitude);
-        setPickupLng(longitude);
-        setPickup("Current Coordinates Location");
-
-        if (OLA_MAPS_API_KEY) {
-          try {
-            const res = await fetch(
-              `https://api.olamaps.io/places/v1/reverse-geocode?latlng=${latitude},${longitude}&api_key=${OLA_MAPS_API_KEY}`
-            );
-            const data = await res.json();
-            if (data.results?.length) {
-              setPickup(data.results[0].formatted_address);
-            }
-          } catch {
-            /* ignore */
-          }
-        }
-      },
-      () => {
-        alert("Failed to access your device location");
-      }
-    );
-  };
 
   const handleApplyCoupon = async () => {
     if (!couponCode.trim()) return;
@@ -302,10 +160,10 @@ function SearchContent() {
 
   // Lock Fare Booking Handler
   const handleBooking = async () => {
-    if (vehicles.length === 0) return;
+    if (lockingFare || applyingCoupon || vehicles.length === 0 || passengers > rideOptions[selectedType].seats) return;
     const v = vehicles[0];
     if (!hasRouteCoordinates) {
-      alert("Please select both Pickup and Drop locations first.");
+      triggerToast("Please select both Pickup and Drop locations first.");
       return;
     }
     try {
@@ -331,21 +189,13 @@ function SearchContent() {
 
       // Geo-fence: blocked zone
       if (res.status === 403 && data.code === "GEO_BLOCKED") {
-        alert(`🚫 ${data.message}`);
+        triggerToast(`🚫 ${data.message}`);
         return;
       }
 
       if (!res.ok || !data.quoteId) {
-        alert(data.message || "Could not lock fare");
+        triggerToast(data.message || "Could not lock fare");
         return;
-      }
-
-      // Geo-fence: cash-only zone — update payment method and show notice
-      if (data.cashOnly) {
-        setPaymentMethod("cash");
-        setCashOnlyZone({ reason: data.cashOnlyReason, zoneName: data.cashOnlyZone });
-      } else {
-        setCashOnlyZone(null);
       }
 
       const url = new URLSearchParams({
@@ -355,443 +205,104 @@ function SearchContent() {
       });
       router.push(`/checkout?${url.toString()}`);
     } catch {
-      alert("Could not lock fare. Try again.");
+      triggerToast("Could not lock fare. Try again.");
     } finally {
       setLockingFare(false);
     }
   };
 
-  if (!mounted) {
-    return <div className="min-h-screen bg-zinc-50" />;
-  }
+  const vehicle = vehicles[0];
+  const fare = vehicle && tripKm != null ? Math.round((vehicle.baseFare ?? 0) + tripKm * (vehicle.perKmRate ?? 0)) : null;
+  const option = rideOptions[selectedType];
+  const edit = () => {
+    const query = new URLSearchParams(params.toString());
+    query.set("vehicle", selectedType);
+    router.replace("/user/book?" + query);
+  };
+  const valid = hasRouteCoordinates && !!pickup && !!drop && pickupLng !== 0 && dropLng !== 0;
+  const fits = option.seats >= passengers;
+  const icons = {bike: Bike, auto: BusFront, car: Car, loading: Package, truck: Truck};
 
   return (
-    <div className="min-h-screen bg-zinc-50 text-zinc-900 grid grid-cols-1 lg:grid-cols-12 h-screen overflow-hidden">
-      
-      {/* ── ALERTS NOTIFICATION POPUP ── */}
-      <AnimatePresence>
-        {notification && (
-          <motion.div
-            initial={{ opacity: 0, y: -20, scale: 0.95 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -20, scale: 0.95 }}
-            className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-black text-white px-6 py-3 rounded-full text-xs font-bold shadow-2xl flex items-center gap-2"
-          >
-            {notification}
-          </motion.div>
-        )}
-      </AnimatePresence>
-      
-      {/* ── LEFT SIDEBAR (DESKTOP CONTROL CENTER) ── */}
-      <div className="hidden lg:flex lg:col-span-4 bg-white border-r border-zinc-200 z-10 flex-col h-full overflow-y-auto shadow-2xl relative">
-        {/* Top Header */}
-        <div className="p-6 border-b border-zinc-100 flex items-center gap-4">
-          <motion.button
-            whileTap={{ scale: 0.92 }}
-            onClick={() => router.back()}
-            className="w-10 h-10 rounded-full border border-zinc-200 flex items-center justify-center hover:bg-zinc-50 transition"
-          >
-            <ArrowLeft size={16} />
-          </motion.button>
-          <div>
-            <h1 className="text-lg font-black tracking-tight text-zinc-900">Rydex Discovery</h1>
-            <p className="text-3xs font-bold text-gray-400 uppercase tracking-widest mt-0.5">Secure Fares & Drivers</p>
-          </div>
+    <main className="flex h-dvh flex-col overflow-hidden bg-zinc-900 text-zinc-950 lg:flex-row-reverse [&_button]:touch-manipulation">
+      <section aria-label="Route and nearby vehicles" className="relative isolate min-h-0 min-w-0 flex-1">
+        <RouteMap pickup={pickup} drop={drop} previewMode
+          pickupCoord={valid ? [pickupLat, pickupLng] : null}
+          dropCoord={valid ? [dropLat, dropLng] : null}
+          areas={areas} vehicleType={selectedType} onDuration={setDuration} onDistance={setKm} />
+        <div className="absolute top-[max(12px,env(safe-area-inset-top))] left-4 flex items-center gap-3">
+          <button aria-label="Edit trip" onClick={edit} className="grid size-11 place-items-center rounded-full bg-white shadow"><ArrowLeft size={18}/></button>
+          {valid && <div className="flex items-center gap-2 rounded-full bg-zinc-950/95 px-4 py-3 text-xs font-semibold text-white">
+            <Clock size={15} className="text-emerald-300"/>{tripKm} km · {eta} min trip
+          </div>}
         </div>
-
-        {/* Dynamic Route Inputs */}
-        <div className="p-6 border-b border-zinc-100 space-y-4">
-          <div className="relative">
-            <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">Pickup Location</label>
-            <div className="relative">
-              <input
-                type="text"
-                value={pickup}
-                onFocus={() => setActiveInput("pickup")}
-                onChange={(e) => handleQueryChange(e.target.value, "pickup")}
-                placeholder="Enter pickup address..."
-                className="w-full text-xs font-bold bg-zinc-50 border border-zinc-200 rounded-xl px-3 py-3 pr-8 focus:ring-black focus:border-black"
-              />
-              <motion.button
-                whileTap={{ scale: 0.88 }}
-                onClick={useCurrentLocation}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-black transition"
-                title="Use current location"
-              >
-                <Compass size={14} />
-              </motion.button>
-            </div>
-          </div>
-
-          <div className="relative">
-            <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-1">Dropoff Location</label>
-            <input
-              type="text"
-              value={drop}
-              onFocus={() => setActiveInput("drop")}
-              onChange={(e) => handleQueryChange(e.target.value, "drop")}
-              placeholder="Enter destination address..."
-              className="w-full text-xs font-bold bg-zinc-50 border border-zinc-200 rounded-xl px-3 py-3 focus:ring-black focus:border-black"
-            />
-          </div>
-
-          {/* Autocomplete Suggestions Box */}
-          <AnimatePresence>
-            {activeInput && suggestions.length > 0 && (
-              <motion.div
-                initial={{ opacity: 0, y: -5 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0 }}
-                className="absolute left-6 right-6 z-50 bg-white border border-zinc-200 rounded-2xl shadow-2xl p-2 max-h-60 overflow-y-auto"
-              >
-                {suggestLoading && (
-                  <div className="p-3 text-center text-xs text-zinc-400">Loading suggestions...</div>
-                )}
-                {suggestions.map((item, idx) => (
-                  <motion.button
-                    key={idx}
-                    whileTap={{ scale: 0.98 }}
-                    onClick={() => selectSuggestion(item)}
-                    className="w-full text-left text-xs font-semibold p-2.5 hover:bg-zinc-50 rounded-xl flex items-start gap-2 text-zinc-800 transition"
-                  >
-                    <MapPin size={13} className="text-zinc-400 shrink-0 mt-0.5" />
-                    <span className="truncate">{item.name}</span>
-                  </motion.button>
-                ))}
-              </motion.div>
-            )}
-          </AnimatePresence>
-
-          {/* Saved places shortcuts */}
-          <div className="flex flex-wrap gap-1.5 mt-2">
-            {[
-              ...(userData?.savedPlaces || []).map((p: { label: string; address: string; lat: number; lng: number }) => ({
-                name: p.label, address: p.address, lat: p.lat, lng: p.lng, defaultType: "pickup" as const
-              })),
-              { name: "Chadoora (Budgam)", address: "Chadoora, Budgam, J&K", lat: 33.9189, lng: 74.7979, defaultType: "pickup" as const },
-              { name: "Chanapora (Srinagar)", address: "Chanapora, Srinagar, J&K", lat: 34.0298, lng: 74.8052, defaultType: "drop" as const },
-              { name: "Dal Lake (Srinagar)", address: "Dal Lake, Srinagar, J&K", lat: 34.0772, lng: 74.8727, defaultType: "drop" as const },
-            ].map((item, idx) => {
-              const targetType = activeInput || item.defaultType;
-              return (
-                <motion.button
-                  key={`${item.name}-${idx}`}
-                  type="button"
-                  whileTap={{ scale: 0.93 }}
-                  onClick={() => selectShortcut(item.address, item.lat, item.lng, item.defaultType)}
-                  className={`px-2.5 py-1 text-[9px] font-black uppercase tracking-wider rounded-lg transition-all border ${
-                    activeInput === "pickup"
-                      ? "bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-700"
-                      : activeInput === "drop"
-                      ? "bg-blue-50 hover:bg-blue-100 border-blue-200 text-blue-700"
-                      : "bg-zinc-100 hover:bg-zinc-200 border-zinc-200/60 text-zinc-600"
-                  }`}
-                >
-                  {item.name} {activeInput ? `→ ${activeInput}` : ""}
-                </motion.button>
-              );
+      </section>
+      <section className={`flex shrink-0 flex-col rounded-t-3xl bg-white shadow-xl lg:h-full lg:w-[440px] lg:rounded-none ${expanded ? "h-[80dvh]" : "h-[54dvh]"}`}>
+        <div className="flex items-center justify-between px-5 pt-2 lg:pt-6">
+          <h1 className="text-xl font-bold tracking-tight">Choose your ride</h1>
+          <button className="min-h-11 text-sm font-semibold text-emerald-800 lg:hidden" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+            {expanded ? "More map ↓" : "More details ↑"}
+          </button>
+        </div>
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-5 py-3">
+          <button onClick={edit} className="flex w-full items-center gap-3 rounded-2xl bg-zinc-100 px-4 py-3 text-left text-sm">
+            <span className="min-w-0 flex-1 space-y-1">
+              <span className="block truncate"><span className="mr-2 text-emerald-700">●</span>{pickup || "Select pickup"}</span>
+              <span className="block truncate"><span className="mr-2">■</span>{drop || "Select destination"}</span>
+            </span>
+            <span className="text-xs font-bold text-emerald-800">Edit</span>
+          </button>
+          <div role="group" aria-label="Vehicle category" className="grid grid-cols-5 gap-1.5">
+            {VEHICLE_TYPES.map(type => {
+              const Icon = icons[type];
+              return <button key={type} aria-pressed={type === selectedType} disabled={lockingFare || applyingCoupon}
+                onClick={() => {
+                  if (type === selectedType) return;
+                  setSelectedType(type);
+                  setDiscountAmount(0);
+                  setAppliedCoupon(null);
+                  setCouponError(null);
+                }}
+                className="flex min-h-16 flex-col items-center justify-center gap-1 rounded-xl border border-zinc-200 text-[11px] font-semibold transition-colors aria-pressed:border-zinc-950 aria-pressed:bg-zinc-950 aria-pressed:text-emerald-300">
+                <Icon size={21}/>{rideOptions[type].label}
+              </button>;
             })}
           </div>
-        </div>
-
-        {/* Categories Tab Selector */}
-        <div className="p-6 border-b border-zinc-100">
-          <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider block mb-3">Vehicle Categories</label>
-          <div className="grid grid-cols-5 gap-2 bg-zinc-100 p-1 rounded-2xl">
-            {(["bike", "auto", "car", "loading", "truck"] as const).map((type) => (
-              <motion.button
-                key={type}
-                whileTap={{ scale: 0.94 }}
-                onClick={() => setSelectedType(type)}
-                className={`py-2 rounded-xl flex flex-col items-center gap-1 transition ${
-                  selectedType === type ? "bg-white shadow-xs text-black font-black" : "text-gray-400 hover:text-black"
-                }`}
-              >
-                {type === "bike" && <Bike size={14} />}
-                {type === "auto" && <Car size={14} />}
-                {type === "car" && <Car size={14} />}
-                {type === "loading" && <Truck size={14} />}
-                {type === "truck" && <Truck size={14} />}
-                <span className="text-[9px] capitalize">{type}</span>
-              </motion.button>
-            ))}
-          </div>
-        </div>
-
-        {/* Vehicle Selection Roster List */}
-        <div className="p-6 flex-1 space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-black uppercase tracking-widest text-zinc-400">Available Quotes</h3>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-100 bg-emerald-50 px-2 py-0.5 text-[9px] font-bold text-emerald-700">
-              {refreshingAvailability && <RefreshCw size={9} className="animate-spin" />}
-              {refreshingAvailability
-                ? "Live updating"
-                : vehicles.length > 0
-                  ? `${nearbyCount} nearby within ${searchRadiusKm ?? "?"} km`
-                  : availabilityError ? "Retrying…" : "No vehicle"}
-            </span>
-          </div>
-
-          <div className="space-y-4">
-            {loading ? (
-              <div className="py-12 flex flex-col items-center justify-center gap-2 text-zinc-400 text-xs">
-                <RefreshCw size={20} className="animate-spin text-zinc-300" />
-                Searching best quotes nearby...
-              </div>
-            ) : vehicles.length > 0 ? (
-              <VehicleBookingCard
-                vehicle={vehicles[0]}
-                bookingDisabled={lockingFare}
-                distanceKm={tripKm ?? undefined}
-                isRecommended={true}
-                discountAmount={discountAmount}
-                onBook={handleBooking}
-              />
-            ) : (
-              <div className="border border-dashed border-zinc-200 p-8 rounded-3xl text-center text-xs text-zinc-400">
-                No nearby drivers matching category found. Try adjusting radius or swapping category.
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Payment & Coupon footer splits */}
-        <div className="p-6 bg-zinc-50 border-t border-zinc-200 space-y-4">
-
-          {/* Cash-Only Zone Notice Banner */}
-          <AnimatePresence>
-            {cashOnlyZone && (
-              <motion.div
-                initial={{ opacity: 0, y: -8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0 }}
-                className="flex items-start gap-2.5 bg-amber-50 border border-amber-200 rounded-2xl px-4 py-3"
-              >
-                <Info size={14} className="text-amber-600 shrink-0 mt-0.5" />
-                <div>
-                  <p className="text-[10px] font-black text-amber-800 uppercase tracking-wider">Cash-Only Zone{cashOnlyZone.zoneName ? ` — ${cashOnlyZone.zoneName}` : ""}</p>
-                  <p className="text-[11px] text-amber-700 mt-0.5 leading-relaxed">{cashOnlyZone.reason}</p>
+          <div role="status" className="rounded-2xl border border-zinc-200 p-4 text-sm">
+            {!valid ? "Edit your trip to confirm both locations." : !fits ? "Choose a larger vehicle or edit your passenger count." :
+              loading ? <span className="flex items-center gap-2"><Loader2 className="animate-spin" size={16}/>Checking nearby drivers…</span> :
+              availabilityError ? "Unable to check availability. Retrying…" : !vehicle ?
+              "No " + option.label.toLowerCase() + " available within " + (searchRadiusKm ?? 15) + " km. Try another category." :
+              <>
+                <div className="flex items-center justify-between gap-2 font-bold">
+                  <span>{scheduled ? "Scheduled pickup" : vehicle.etaMinutes ? "Pickup in about " + vehicle.etaMinutes + " min" : "Pickup time pending"}</span>
+                  {refreshingAvailability && <RefreshCw size={14} className="animate-spin"/>}
                 </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-
-          <div className="flex justify-between items-center text-xs font-bold">
-            <span className="text-gray-400 uppercase tracking-wider flex items-center gap-1.5">
-              <CreditCard size={14} />
-              Payment Method
-            </span>
-            <div className="flex bg-zinc-200/60 p-0.5 rounded-lg text-3xs">
-              <motion.button
-                whileTap={!cashOnlyZone ? { scale: 0.95 } : undefined}
-                onClick={() => !cashOnlyZone && setPaymentMethod("upi")}
-                disabled={!!cashOnlyZone}
-                className={`px-2 py-1 rounded transition ${paymentMethod === "upi" ? "bg-white shadow-xs font-black" : "text-gray-500"} ${cashOnlyZone ? "opacity-40 cursor-not-allowed" : ""}`}
-              >
-                UPI
-              </motion.button>
-              <motion.button
-                whileTap={!cashOnlyZone ? { scale: 0.95 } : undefined}
-                onClick={() => !cashOnlyZone && setPaymentMethod("card")}
-                disabled={!!cashOnlyZone}
-                className={`px-2 py-1 rounded transition ${paymentMethod === "card" ? "bg-white shadow-xs font-black" : "text-gray-500"} ${cashOnlyZone ? "opacity-40 cursor-not-allowed" : ""}`}
-              >
-                Card
-              </motion.button>
-              <motion.button
-                whileTap={{ scale: 0.95 }}
-                onClick={() => setPaymentMethod("cash")}
-                className={`px-2 py-1 rounded transition ${paymentMethod === "cash" ? "bg-white shadow-xs font-black" : "text-gray-500"}`}
-              >
-                Cash
-              </motion.button>
-            </div>
+                <p className="mt-1 text-xs leading-5 text-zinc-600">{scheduled ? new Date(scheduled).toLocaleString() + " · Driver confirmed closer to departure" :
+                  nearbyCount + " nearby within " + searchRadiusKm + " km"} · {option.description}</p>
+              </>}
           </div>
-
-          {/* Coupon inputs */}
-          <div className="space-y-1.5">
-            <div className="flex gap-2">
-              <div className="relative flex-1">
-                <input
-                  type="text"
-                  value={couponCode}
-                  onChange={(e) => setCouponCode(e.target.value)}
-                  placeholder="Apply Coupon (e.g. RYDEX50)"
-                  disabled={!!appliedCoupon || applyingCoupon}
-                  className="w-full text-xs font-bold bg-white border border-zinc-200 rounded-xl px-3 py-2 focus:ring-black focus:border-black uppercase disabled:opacity-60"
-                />
-              </div>
-              {appliedCoupon ? (
-                <motion.button
-                  whileTap={{ scale: 0.95 }}
-                  onClick={handleClearCoupon}
-                  className="px-4 bg-zinc-200 hover:bg-zinc-300 text-zinc-800 text-xs font-bold rounded-xl transition"
-                >
-                  Clear
-                </motion.button>
-              ) : (
-                <motion.button
-                  whileTap={{ scale: 0.95 }}
-                  onClick={handleApplyCoupon}
-                  disabled={applyingCoupon}
-                  className="px-4 bg-zinc-900 hover:bg-black disabled:opacity-50 text-white text-xs font-bold rounded-xl transition"
-                >
-                  {applyingCoupon ? "Applying..." : "Apply"}
-                </motion.button>
-              )}
-            </div>
-            {couponError && (
-              <p className="text-[10px] text-red-600 font-bold ml-1">{couponError}</p>
-            )}
-            {appliedCoupon && (
-              <p className="text-[10px] text-green-600 font-bold ml-1">
-                ✓ Coupon {appliedCoupon} applied (Saved ₹{discountAmount})
-              </p>
-            )}
+          <div className="flex gap-2">
+            <input aria-label="Coupon code" placeholder="Coupon code" className="min-w-0 flex-1 rounded-xl border border-zinc-200 px-3 text-base"
+              value={couponCode} onChange={event => setCouponCode(event.target.value)} disabled={!!appliedCoupon || applyingCoupon || lockingFare}/>
+            <button className="min-h-11 rounded-xl bg-zinc-100 px-4 text-sm font-semibold disabled:opacity-50"
+              disabled={applyingCoupon || lockingFare || (!appliedCoupon && (!vehicle || !fits || !couponCode.trim()))}
+              onClick={appliedCoupon ? handleClearCoupon : handleApplyCoupon}>{appliedCoupon ? "Remove" : "Apply"}</button>
           </div>
+          {couponError && <p role="alert" className="text-sm text-rose-700">{couponError}</p>}
+          {appliedCoupon && <p className="text-sm text-emerald-800">{appliedCoupon} · ₹{discountAmount} off</p>}
+          <p className="text-xs leading-5 text-zinc-500">Review your final fare before requesting a driver. Choose payment after acceptance.</p>
         </div>
-      </div>
-
-
-      {/* ── RIGHT PANEL (MAP VIEWPORT) ── */}
-      <div className="col-span-12 lg:col-span-8 h-full relative z-0">
-        
-        {/* Back button override for Mobile (floating) */}
-        <div className="absolute top-5 left-5 z-40 lg:hidden">
-          <motion.button
-            whileTap={{ scale: 0.88 }}
-            onClick={() => router.back()}
-            className="w-11 h-11 rounded-full bg-white border border-zinc-200 shadow-md flex items-center justify-center hover:bg-zinc-50"
-          >
-            <ArrowLeft size={17} className="text-zinc-900" />
-          </motion.button>
+        <div className="border-t border-zinc-100 px-5 pt-3 pb-[max(14px,env(safe-area-inset-bottom))]">
+          {notification && <p role="status" className="mb-2 text-sm font-medium">{notification}</p>}
+          <button disabled={!valid || !fits || !vehicle || lockingFare || applyingCoupon} onClick={handleBooking}
+            className="flex min-h-14 w-full items-center justify-between rounded-2xl bg-zinc-950 px-5 text-sm font-bold text-white disabled:bg-zinc-300 disabled:text-zinc-600">
+            <span>{lockingFare ? "Checking price…" : "Review fare"}</span>
+            <span className="flex items-center gap-2">{valid && fits && fare != null && "Est. ₹" + Math.max(0, fare - discountAmount)}<ArrowRight size={17}/></span>
+          </button>
         </div>
-
-        {/* Route Map WebGL Layer */}
-        <div className="absolute inset-0 z-0">
-          <RouteMap
-            pickup={pickup}
-            drop={drop}
-            pickupCoord={hasPickupCoordinates ? [pickupLat, pickupLng] : null}
-            dropCoord={hasRouteCoordinates ? [dropLat, dropLng] : null}
-            areas={areas}
-            vehicleType={selectedType}
-            previewMode
-            onDistance={setKm}
-          />
-        </div>
-
-        {/* Dynamic Route Metrics Overlay HUD (Floating) */}
-        <AnimatePresence>
-          {hasRouteCoordinates && (
-            <motion.div
-              initial={{ opacity: 0, y: -20 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0 }}
-              className="absolute top-5 left-1/2 -translate-x-1/2 flex items-center gap-2 z-40"
-            >
-              <div className="flex items-center gap-2 bg-black/90 backdrop-blur-md border border-white/10 shadow-2xl px-4 py-2 rounded-full text-2xs font-bold text-white tracking-widest uppercase">
-                <Route size={12} className="text-emerald-400" />
-                <span>{tripKm ? `${tripKm} km` : "Calculating…"}</span>
-              </div>
-              <div className="flex items-center gap-2 bg-black/90 backdrop-blur-md border border-white/10 shadow-2xl px-4 py-2 rounded-full text-2xs font-bold text-white tracking-widest uppercase">
-                <Clock size={12} className="text-blue-400 animate-pulse" />
-                <span>{eta ? `${eta} min ETA` : "—"}</span>
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {/* ── MOBILE / TABLET OVERLAY SHEET ── */}
-        <div className="lg:hidden absolute inset-x-0 bottom-0 z-20 flex flex-col justify-end bg-transparent pointer-events-none">
-          <motion.div
-            initial={{ y: 200, opacity: 0 }}
-            animate={{ y: 0, opacity: 1 }}
-            className="bg-white rounded-t-[32px] shadow-2xl border-t border-zinc-200 p-5 pb-12 pointer-events-auto flex flex-col gap-4"
-          >
-            {/* Drag Handle HUD */}
-            <div className="w-12 h-1.5 bg-zinc-200 rounded-full mx-auto" />
-
-            {/* Inputs summary */}
-            <div className="bg-zinc-50 p-4 rounded-2xl border border-zinc-200 flex flex-col gap-2">
-              <div className="flex justify-between items-center text-xs">
-                <span className="text-gray-400 font-bold uppercase tracking-wider">Route summary</span>
-                <span className="text-3xs font-black bg-zinc-200 px-2 py-0.5 rounded-full">{tripKm ? `${tripKm} km` : "—"}</span>
-              </div>
-              <p className="text-xs font-bold text-zinc-800 truncate">From: {pickup || "—"}</p>
-              <p className="text-xs font-bold text-zinc-800 truncate">To: {drop || "—"}</p>
-            </div>
-
-            {/* Selector list for Mobile */}
-            <div className="grid grid-cols-5 gap-1 bg-zinc-100 p-1 rounded-xl">
-              {(["bike", "auto", "car", "loading", "truck"] as const).map(type => (
-                <motion.button
-                  key={type}
-                  whileTap={{ scale: 0.95 }}
-                  onClick={() => setSelectedType(type)}
-                  className={`py-1.5 rounded-lg flex flex-col items-center gap-1 transition ${
-                    selectedType === type ? "bg-white shadow-xs text-black font-black" : "text-gray-400"
-                  }`}
-                >
-                  <span className="text-[10px] capitalize">{type}</span>
-                </motion.button>
-              ))}
-            </div>
-
-            {/* Quote details & checkout */}
-            {loading ? (
-              <div className="py-6 text-center text-xs text-zinc-400 animate-pulse">Searching nearby rides...</div>
-            ) : vehicles.length > 0 ? (
-              <div className="flex flex-col gap-3">
-                {refreshingAvailability && (
-                  <div className="flex items-center justify-center gap-2 rounded-full bg-emerald-50 px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-emerald-700">
-                    <RefreshCw size={11} className="animate-spin" />
-                    Live updating partners
-                  </div>
-                )}
-                <div className="flex justify-between items-center bg-zinc-50 border border-zinc-100 p-3 rounded-2xl">
-                  <div>
-                    <h4 className="text-xs font-black text-gray-900">{vehicles[0].vehicleModel}</h4>
-                    <p className="text-[10px] text-gray-400 mt-0.5">{vehicles[0].etaMinutes ? `Pickup in about ${vehicles[0].etaMinutes} min` : "Assigned after booking"}</p>
-                  </div>
-                  <span className="text-base font-black text-zinc-900 font-mono">
-                    {discountAmount > 0 ? (
-                      <span className="flex items-center gap-1.5">
-                        <span className="text-zinc-400 text-xs font-bold line-through">
-                          ₹{Math.round((vehicles[0].baseFare || 0) + (tripKm || 0) * (vehicles[0].perKmRate || 0))}
-                        </span>
-                        <span>
-                          ₹{Math.max(0, Math.round((vehicles[0].baseFare || 0) + (tripKm || 0) * (vehicles[0].perKmRate || 0) - discountAmount))}
-                        </span>
-                      </span>
-                    ) : (
-                      `₹${Math.round((vehicles[0].baseFare || 0) + (tripKm || 0) * (vehicles[0].perKmRate || 0))}`
-                    )}
-                  </span>
-                </div>
-                <motion.button
-                  whileTap={{ scale: 0.98 }}
-                  onClick={handleBooking}
-                  disabled={lockingFare}
-                  className="flex-1 bg-zinc-900 text-white text-sm font-black py-4 rounded-2xl flex items-center justify-center gap-2 hover:bg-black transition-colors disabled:opacity-70 disabled:cursor-wait"
-                >
-                  {lockingFare ? (
-                    <>
-                      <Loader2 size={16} className="animate-spin" />
-                      <span>Securing...</span>
-                    </>
-                  ) : (
-                    "Book Ride"
-                  )}
-                </motion.button>
-              </div>
-            ) : (
-              <div className="p-4 border border-dashed rounded-2xl text-center text-xs text-zinc-400">{availabilityError ? "Unable to check availability. Retrying…" : "No vehicles available nearby."}</div>
-            )}
-          </motion.div>
-        </div>
-      </div>
-    </div>
+      </section>
+    </main>
   );
 }
 

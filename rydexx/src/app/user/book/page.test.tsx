@@ -3,7 +3,7 @@ import { expect, it, vi } from "vitest";
 import BookPage from "./page";
 
 const push = vi.fn();
-vi.mock("next/navigation", () => ({useRouter: () => ({push})}));
+vi.mock("next/navigation", () => ({useSearchParams: () => new URLSearchParams(), useRouter: () => ({push})}));
 vi.mock("react-redux", () => ({useSelector: () => ({mobileNumber:"9876543210"})}));
 vi.mock("@/lib/mapConfig", () => ({OLA_MAPS_API_KEY:""}));
 vi.mock("@/components/WeatherWidget", () => ({default: () => null}));

@@ -1,7 +1,7 @@
 "use client";
 
-import { useMemo, useEffect, useState, useRef, useCallback } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useMemo, useEffect, useState, useRef, useCallback } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import { OLA_MAPS_API_KEY } from "@/lib/mapConfig";
 import { sortKashmirResultsFirst, KASHMIR_CENTER_LAT, KASHMIR_CENTER_LNG, KASHMIR_RADIUS_METERS } from "@/lib/kashmirBias";
@@ -14,6 +14,7 @@ import {
 
 
 const RouteMap = dynamic(() => import("@/components/RouteMap"), { ssr: false });
+import { rideOptions } from "@/lib/rideOptions";
 import WeatherWidget from "@/components/WeatherWidget";
 
 interface LocationData {
@@ -50,18 +51,23 @@ const stepVariants = {
   visible: { opacity: 1, y: 0 },
 };
 
-const getMaxSeats = (type: VehicleType | null): number => {
-  if (!type) return 4;
-  if (type === "bike") return 2;
-  if (type === "auto") return 3;
-  if (type === "car") return 4;
-  return 2; // loading, truck
-};
-
 import { useSelector } from "react-redux";
 import { RootState } from "@/redux/store";
 
 export default function BookPage() {
+  return <Suspense fallback={<div className="h-dvh bg-zinc-900"/>}><TripEditor /></Suspense>;
+}
+
+function TripEditor() {
+  const params = useSearchParams();
+  const initialVehicle = params.get("vehicle") as VehicleType;
+  const scheduled = new Date(params.get("scheduledAt") || "");
+  const localTime = Number.isFinite(scheduled.getTime())
+    ? new Date(scheduled.getTime() - scheduled.getTimezoneOffset()*60000).toISOString() : "";
+  const coordinate = (key: string) => {
+    const value = Number(params.get(key));
+    return value && Number.isFinite(value) ? value : null;
+  };
   const router = useRouter();
   const [mounted, setMounted] = useState(false);
   const userData = useSelector((state: RootState) => state.user.userData);
@@ -72,24 +78,24 @@ export default function BookPage() {
   }, []);
 
   // Form Parameters
-  const [pickup, setPickup] = useState("");
-  const [drop, setDrop] = useState("");
-  const [vehicle, setVehicle] = useState<VehicleType>("car");
-  const [mobile, setMobile] = useState("");
+  const [pickup, setPickup] = useState(params.get("pickup") || "");
+  const [drop, setDrop] = useState(params.get("drop") || "");
+  const [vehicle, setVehicle] = useState<VehicleType>(Object.hasOwn(rideOptions, initialVehicle) ? initialVehicle : "car");
+  const [mobile, setMobile] = useState(params.get("mobileNumber") || "");
   
   useEffect(() => {
     if (userData?.mobileNumber) {
-      setMobile(userData.mobileNumber.replace(/\D/g, "").slice(-10));
+      setMobile(previous => previous || userData.mobileNumber!.replace(/\D/g, "").slice(-10));
     }
   }, [userData?.mobileNumber]);
-  const [passengerCount, setPassengerCount] = useState(1);
-  const [notes, setNotes] = useState("");
+  const [passengerCount, setPassengerCount] = useState(Number(params.get("passengers")) || 1);
+  const [notes, setNotes] = useState(params.get("notes") || "");
 
   // Coordinates
-  const [pickupLat, setPickupLat] = useState<number | null>(null);
-  const [pickupLng, setPickupLng] = useState<number | null>(null);
-  const [dropLat, setDropLat] = useState<number | null>(null);
-  const [dropLng, setDropLng] = useState<number | null>(null);
+  const [pickupLat, setPickupLat] = useState<number | null>(coordinate("pickupLat"));
+  const [pickupLng, setPickupLng] = useState<number | null>(coordinate("pickupLng"));
+  const [dropLat, setDropLat] = useState<number | null>(coordinate("dropLat"));
+  const [dropLng, setDropLng] = useState<number | null>(coordinate("dropLng"));
 
   // Search Results
   const [pickupResults, setPickupResults] = useState<LocationData[]>([]);
@@ -101,9 +107,9 @@ export default function BookPage() {
   const debouncedDrop = useDebounce(drop, 300);
 
   // Scheduling Toggles
-  const [scheduleMode, setScheduleMode] = useState<"now" | "later">("now");
-  const [scheduleDate, setScheduleDate] = useState("");
-  const [scheduleTime, setScheduleTime] = useState("");
+  const [scheduleMode, setScheduleMode] = useState<"now" | "later">(localTime ? "later" : "now");
+  const [scheduleDate, setScheduleDate] = useState(localTime.slice(0,10));
+  const [scheduleTime, setScheduleTime] = useState(localTime.slice(11,16));
 
   const [pinTarget, setPinTarget] = useState<"pickup" | "drop">("pickup");
   const revisions = useRef({pickup: 0, drop: 0});
@@ -116,11 +122,11 @@ export default function BookPage() {
   const [searchError, setSearchError] = useState<string | null>(null);
 
   const maxSeats = useMemo(() => {
-    return getMaxSeats(vehicle);
+    return rideOptions[vehicle].seats;
   }, [vehicle]);
 
   useEffect(() => {
-    const max = getMaxSeats(vehicle);
+    const max = rideOptions[vehicle].seats;
     if (passengerCount > max) {
       setPassengerCount(max);
     }
