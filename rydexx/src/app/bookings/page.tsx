@@ -1,5 +1,7 @@
 "use client";
 
+import RideSafety from "@/components/RideSafety";
+
 import { motion, AnimatePresence } from "framer-motion";
 import axios from "axios";
 import { ArrowLeft, Loader2, X, ArrowUpRight } from "lucide-react";
@@ -244,6 +246,7 @@ export default function MyBookingsPage() {
               </div>
 
               <div className="p-6 space-y-8">
+                <RideSafety key={selectedBooking._id} id={selectedBooking._id} />
                 <div className="flex justify-between items-start">
                   <div>
                     <p className="font-serif font-black text-2xl tracking-tighter text-bone">{selectedBooking.vehicle?.vehicleModel || "Standard Ride"}</p>

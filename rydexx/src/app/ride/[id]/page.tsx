@@ -1,5 +1,7 @@
 "use client";
 
+import RideSafety from "@/components/RideSafety";
+
 import dynamic from "next/dynamic";
 import {
   Phone,
@@ -244,19 +246,6 @@ export default function RidePage() {
       }
     } catch {
       showToast(revoke ? "Could not stop sharing. Try again." : "Could not create link. Try again.");
-    }
-  };
-
-  const handleTriggerSos = async () => {
-    if (!confirm("⚠️ EMERGENCY: Are you in immediate danger? Confirming will trigger an SOS alert directly to our Admin Control Tower and support dispatch.")) return;
-    try {
-      const res = await fetch(`/api/booking/${id}/sos`, { method: "POST" });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message || "Failed to trigger SOS");
-      showToast("🚨 SOS Emergency Alert Activated!");
-      fetchBooking();
-    } catch (err) {
-      alert(err instanceof Error ? err.message : "Failed to trigger SOS");
     }
   };
 
@@ -542,7 +531,6 @@ export default function RidePage() {
     onRetryPayment: handlePaymentConfirm,
     router,
     onShareTrip: handleShareTrip,
-    onTriggerSos: handleTriggerSos,
   };
 
   return (
@@ -589,8 +577,8 @@ export default function RidePage() {
               <div className="flex items-center gap-3">
                 <div className="w-2.5 h-2.5 rounded-full bg-white animate-ping shrink-0" />
                 <div className="text-left">
-                  <p className="text-xs font-black tracking-wide animate-pulse">🚨 SOS EMERGENCY PANIC ACTIVE</p>
-                  <p className="text-[10px] text-red-200">Support & local authorities are alerted.</p>
+                  <p className="text-xs font-black tracking-wide animate-pulse">SOS active</p>
+                  <p className="text-[10px] text-red-200">Recorded by Rydex. Call 112 for emergencies.</p>
                 </div>
               </div>
               <a
@@ -616,6 +604,9 @@ export default function RidePage() {
                 {cfg.label}
               </span>
             </div>
+            {showDriver && <RideSafety key={booking._id} id={booking._id} active triggered={booking.sosTriggered}
+              position={status === "started" && isLive ? driverPos : null} route={booking.routePolyline}
+              onAlert={() => void fetchBooking(true)} />}
             {showDriver && (
               <div
                 className={`flex items-center gap-1.5 rounded-full px-3 py-2 text-[10px] font-bold uppercase tracking-wider backdrop-blur-md ${
@@ -1348,14 +1339,13 @@ function PanelContent({
   onCancel,
   onRetryPayment,
   onShareTrip,
-  onTriggerSos,
 }: {
   booking: BookingDetails; status: BookingStatus;
   isActive: boolean; canChat: boolean; showDriver: boolean; displayEta: number;
   chatOpen: boolean; unreadCount: number; setUnreadCount: React.Dispatch<React.SetStateAction<number>>;
   setRealtimeToast: (t: RealtimeToast & {id:number}) => void; onChatToggle: () => void;
   onCancel: () => void; onRetryPayment: () => void;
-  onShareTrip: (revoke?: boolean) => void; onTriggerSos: () => void;
+  onShareTrip: (revoke?: boolean) => void;
 }) {
   return (
     <motion.div
@@ -1634,7 +1624,7 @@ function PanelContent({
       )}
 
       {/* SAFETY & SHARING PANEL */}
-      {isActive && (
+      {showDriver && isActive && (
         <div className="mx-5 lg:mx-6 border-t border-zinc-100 pt-5 mt-2">
           <p className="text-[10px] text-zinc-400 uppercase tracking-wider font-semibold mb-3">
             Safety & Sharing
@@ -1658,50 +1648,6 @@ function PanelContent({
             </button>
 
             <button className="min-h-11 text-xs font-bold underline" onClick={() => onShareTrip(true)}>Stop sharing this ride</button>
-            {/* SOS Panic Trigger */}
-            {booking.sosTriggered ? (
-              <div className="bg-red-50 border border-red-200/60 p-4 rounded-xl flex flex-col gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="w-8 h-8 rounded-lg bg-red-100 flex items-center justify-center text-red-600 animate-pulse shrink-o">
-                    <AlertCircle size={16} />
-                  </div>
-                  <div>
-                    <p className="text-xs font-black text-red-700">SOS Panic Mode Active</p>
-                    <p className="text-[10px] text-red-500">Live coordinates are shared with support.</p>
-                  </div>
-                </div>
-                <div className="flex gap-2">
-                  <a
-                    href="tel:112"
-                    className="flex-1 flex items-center justify-center gap-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-black py-2.5 rounded-lg transition-colors shadow-sm text-center"
-                  >
-                    <Phone size={12} /> Call Emergency (112)
-                  </a>
-                  <a
-                    href={`tel:${booking.driverMobileNumber || ""}`}
-                    className="flex-1 flex items-center justify-center gap-1.5 bg-white border border-red-200 text-red-600 hover:bg-red-50 text-xs font-bold py-2.5 rounded-lg transition-colors text-center"
-                  >
-                    Call Driver
-                  </a>
-                </div>
-              </div>
-            ) : (
-              <button
-                onClick={onTriggerSos}
-                className="w-full flex items-center justify-between bg-red-50 hover:bg-red-100 active:scale-[0.99] border border-red-100/60 px-4 py-3 rounded-xl transition-all group"
-              >
-                <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-lg bg-red-100 flex items-center justify-center text-red-600 group-hover:animate-bounce">
-                    <AlertCircle size={16} />
-                  </div>
-                  <div className="text-left">
-                    <p className="text-xs font-bold text-red-700">🚨 SOS Emergency Panic</p>
-                    <p className="text-[10px] text-red-400">Instantly alert control room & support</p>
-                  </div>
-                </div>
-                <span className="text-[10px] bg-red-100 text-red-700 font-bold px-2 py-0.5 rounded-md">Trigger</span>
-              </button>
-            )}
           </div>
         </div>
       )}

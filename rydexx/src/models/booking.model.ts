@@ -254,6 +254,7 @@ for (const field of ["user", "driver"]) {
   });
 }
 BookingSchema.index({ timedOutDrivers: 1, updatedAt: -1 }, {partialFilterExpression:{timedOutDrivers:{$exists:true}}});
+BookingSchema.index({ sosTriggeredAt: 1 }, { partialFilterExpression: { sosTriggered: true } });
 BookingSchema.index({ status: 1, scheduledAt: 1 });
 BookingSchema.index({ status: 1, driverAssignedAt: 1 });
 BookingSchema.index({ user: 1, status: 1, createdAt: -1 });

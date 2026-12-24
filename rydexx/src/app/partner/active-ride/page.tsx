@@ -1,5 +1,7 @@
 "use client";
 
+import RideSafety from "@/components/RideSafety";
+
 import { ActionBar } from "./ActionBar";
 import dynamic from "next/dynamic";
 import {
@@ -61,6 +63,7 @@ export interface IBooking {
   dropAddress: string;
   pickupLocation?: { type: "Point"; coordinates: [number, number] };
   dropLocation?: { type: "Point"; coordinates: [number, number] };
+  sosTriggered?: boolean;
   routePolyline?: GeoJSON.LineString;
   fare: number;
   partnerAmount?: number;
@@ -507,6 +510,9 @@ export default function DriverRidePage() {
           </span>
           <ChevronUp className={`shrink-0 lg:hidden ${expanded ? "rotate-180" : ""}`} size={20}/>
         </button>
+        {isActive && <RideSafety key={booking._id} id={booking._id} active triggered={booking.sosTriggered}
+          position={dropLeg ? driverPos : null} route={booking.routePolyline}
+          onAlert={() => fetchActiveBooking(true)} />}
         {isActive && status !== "arrived" && <a aria-label={dropLeg ? "Navigate to drop-off" : "Navigate to pickup"}
           href={"https://www.google.com/maps/dir/?api=1&travelmode=driving&destination="+target.join(",")}
           target="_blank" rel="noopener noreferrer" className="flex min-h-12 items-center gap-2 rounded-xl bg-zinc-100 px-3 text-sm font-semibold">

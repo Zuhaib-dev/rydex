@@ -1,9 +1,12 @@
 "use client";
 
+import RideSafety from "@/components/RideSafety";
+
 import { motion } from "framer-motion";
 import { PageHead, Panel } from "@/components/partner/shared";
 import useSWR from "swr";
 
+type Trip = { _id: string; status: string; createdAt: string; pickupAddress: string; dropAddress: string; fare: number; tripDistanceKm?: number };
 const fetcher = (url: string) => fetch(url).then(res => res.json());
 
 function formatTicketId(id: string) {
@@ -50,7 +53,7 @@ export default function Bookings() {
             </div>
           )}
           
-          {bookings.map((r: any, i: number) => (
+          {bookings.map((r: Trip, i: number) => (
             <motion.div
               key={r._id}
               initial={{ opacity: 0, y: 6 }}
@@ -58,7 +61,7 @@ export default function Bookings() {
               transition={{ delay: i * 0.04 }}
               className="hairline-b grid grid-cols-[100px_1fr_2fr_80px_100px_120px] gap-3 px-2 py-3 items-center hover:bg-secondary/30 transition-colors"
             >
-              <span className="mono text-[11px] text-signal">{formatTicketId(r._id)}</span>
+              <div className="text-[11px]">{formatTicketId(r._id)}<RideSafety id={r._id} /></div>
               <span className="mono text-[11px]">{formatShortDate(r.createdAt)}</span>
               <span className="serif text-[15px] truncate pr-4">{r.pickupAddress?.split(',')[0]} → {r.dropAddress?.split(',')[0]}</span>
               <span className="mono text-[11px]">{r.tripDistanceKm}</span>
@@ -75,7 +78,7 @@ export default function Bookings() {
               Loading Ledger...
             </div>
           )}
-          {bookings.map((r: any, i: number) => (
+          {bookings.map((r: Trip, i: number) => (
             <motion.div
               key={r._id}
               initial={{ opacity: 0, y: 6 }}
@@ -87,6 +90,7 @@ export default function Bookings() {
                  <span className="text-signal">{formatTicketId(r._id)}</span>
                  <span className={r.status === "completed" ? "text-signal" : r.status === "cancelled" ? "text-muted-foreground line-through" : "text-amber-500"}>{r.status}</span>
                </div>
+               <RideSafety id={r._id} />
                <div className="serif text-[16px] leading-tight">
                  <div>{r.pickupAddress}</div>
                  <div className="text-muted-foreground text-[14px]">↓</div>

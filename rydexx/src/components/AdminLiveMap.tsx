@@ -318,10 +318,11 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
     }
   };
 
-  const handleResolveSos = async (bookingId: string) => {
+  const handleResolveSos = async (bookingId: string, at?: string) => {
+    if (!confirm("Confirm this SOS has been handled and clear the alert?")) return;
     setResolvingSosId(bookingId);
     try {
-      await axios.post(`/api/admin/bookings/${bookingId}/resolve-sos`);
+      await axios.post(`/api/admin/bookings/${bookingId}/resolve-sos`, { at });
       void mutateLive();
     } catch (err) {
       console.error("Resolve SOS failed:", err);
@@ -560,6 +561,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
           </button>
         </div>
 
+        <Link href="/admin/reports" className="flex min-h-11 items-center justify-between border-b px-5 text-xs font-bold">SOS &amp; ride reports <span>↗</span></Link>
         <Link href="/admin/settlements" className="flex min-h-11 items-center justify-between border-b px-5 text-xs font-bold">Settlement review <span>↗</span></Link>
         {/* Console Tabs */}
         <div className="flex border-b border-gray-50">
@@ -1227,7 +1229,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
                   {selectedDriverRide.sosTriggered && (
                     <div className="pt-2">
                       <button
-                        onClick={() => handleResolveSos(selectedDriverRide._id)}
+                        onClick={() => handleResolveSos(selectedDriverRide._id, selectedDriverRide.sosTriggeredAt)}
                         disabled={resolvingSosId === selectedDriverRide._id}
                         className="w-full h-11 bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-white rounded-xl text-xs font-black uppercase tracking-widest transition-all flex items-center justify-center gap-1.5"
                       >
