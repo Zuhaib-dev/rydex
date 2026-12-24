@@ -4,9 +4,16 @@ import mongoose, { Types } from "mongoose";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import Booking from "@/models/booking.model";
 
+const legacyQuote = new Types.ObjectId();
 let db: MongoMemoryServer;
 beforeAll(async () => {
   db = await MongoMemoryServer.create();
+  const seed = await mongoose.mongo.MongoClient.connect(db.getUri());
+  try {
+    await seed.db().collection("bookings").insertMany(["completed","cancelled"].map(status => ({
+      ...offer(), status, quoteId: legacyQuote,
+    })));
+  } finally {await seed.close();}
   await mongoose.connect(db.getUri());
   await Booking.init();
 });
@@ -17,6 +24,13 @@ const offer = () => ({
   status: "requested", fare: 100, pickupAddress: "A", dropAddress: "B",
   userMobileNumber: "1234567890", pickupLocation: { coordinates: [74,34] },
   dropLocation: { coordinates: [74.1,34.1] },
+});
+
+it("builds the checkout index without altering older records with duplicate quote IDs", async () => {
+  const legacy = await Booking.find({quoteId:legacyQuote});
+  expect(legacy).toHaveLength(2);
+  await legacy[0].save();
+  expect(await Booking.countDocuments({quoteId:legacyQuote,checkoutVersion:{$exists:false}})).toBe(2);
 });
 
 it.each(["driver", "user", "quoteId"] as const)("atomically protects %s under concurrency", async field => {

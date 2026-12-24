@@ -55,6 +55,7 @@ export interface IBooking extends Document {
     pricingVersion: string;
   };
   quoteId?: Types.ObjectId;
+  checkoutVersion?: number;
   kashmirAdjusted?: boolean;
 
   status: BookingStatus;
@@ -137,6 +138,7 @@ const BookingSchema = new Schema<IBooking>(
     routePolyline: { type: Schema.Types.Mixed },
     pricingSnapshot: { type: Schema.Types.Mixed },
     quoteId: { type: Schema.Types.ObjectId, ref: "BookingQuote" },
+    checkoutVersion: { type: Number, immutable: true, select: false },
     kashmirAdjusted: { type: Boolean, default: false },
 
     status: {
@@ -234,8 +236,15 @@ dropOtpExpires: {
 
 export const activeRideStatuses = ["requested", "awaiting_payment", "confirmed", "arriving", "arrived", "started"];
 
-// A quote is its own idempotency key, including after completion and cancellation.
-BookingSchema.index({ quoteId: 1 }, { unique: true, partialFilterExpression: { quoteId: { $type: "objectId" } } });
+// Legacy checkouts reused quote IDs. Never rewrite historical rides or opt
+// them into the new constraint when they are subsequently saved.
+BookingSchema.pre("validate", function () {
+  if (this.isNew && this.quoteId) this.checkoutVersion = 1;
+});
+BookingSchema.index({ quoteId: 1 }, {
+  name: "one_checkout_per_quote", unique: true,
+  partialFilterExpression: { checkoutVersion: 1, quoteId: { $type: "objectId" } },
+});
 for (const field of ["user", "driver"]) {
   BookingSchema.index({ [field]: 1 }, {
     unique: true, name: "one_active_" + field,
