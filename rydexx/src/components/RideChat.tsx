@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffectEvent, useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Send, CheckCheck, Clock, ChevronDown, Sparkles, X } from "lucide-react";
 import axios from "axios";
@@ -8,6 +8,7 @@ import { getSocket } from "@/lib/socket";
 import { playNotificationSound, triggerHapticFeedback } from "@/lib/chatEffects";
 
 interface Message {
+  rideId?: string;
   _id?: string;
   id?: string;
   text: string;
@@ -53,6 +54,11 @@ function RideConversation({
   const [isMeTyping, setIsMeTyping]   = useState(false);
   const typingTimeoutRef              = useRef<NodeJS.Timeout | null>(null);
 
+  const [sendFailed, setSendFailed] = useState(false);
+  const [historyFailed, setHistoryFailed] = useState(false);
+  const [reload, setReload] = useState(0);
+  const seen = useRef(new Set<string>());
+  const notify = useEffectEvent((message: Message) => onNewMessage?.(message));
   const localSequence = useRef(0);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const containerRef   = useRef<HTMLDivElement>(null);
@@ -62,96 +68,96 @@ function RideConversation({
     : ["I'm coming", "Please wait, 2 mins", "Where exactly are you?", "Ok, noted!", "At the gate"];
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, isTyping]);
+    if (!chatOpen || showScrollBtn) return;
+    const box = containerRef.current;
+    if (box) box.scrollTop = box.scrollHeight;
+  }, [chatOpen, messages, isTyping, showScrollBtn]);
 
   useEffect(() => {
     const controller = new AbortController();
-    const signal = controller.signal;
-    axios.post("/api/chat/get-all", { rideId }, { signal })
+    const { signal } = controller;
+    axios.post("/api/chat/get-all", { rideId }, { signal, timeout: 10000 })
       .then(res => {
-        if (signal.aborted || !Array.isArray(res.data?.messages)) return;
+        if (signal.aborted) return;
+        if (!Array.isArray(res.data?.messages)) throw new Error();
         const history: Message[] = res.data.messages;
         const ids = new Set(history.map(message => message._id ?? message.id));
+        ids.forEach(id => { if (id) seen.current.add(id); });
         setMessages(current => [...history, ...current.filter(message => !ids.has(message._id ?? message.id))]);
-        return axios.post("/api/chat/read", { rideId }, { signal });
+        setHistoryFailed(false);
       })
-      .catch(() => {
-        if (!signal.aborted) console.warn("Ride chat history unavailable");
-      });
+      .catch(() => { if (!signal.aborted) setHistoryFailed(true); });
     return () => controller.abort();
-  }, [rideId]);
+  }, [rideId, reload]);
 
   useEffect(() => {
     const socket = getSocket();
-    
-    const joinRoom = () => {
-      socket.emit("join-booking", rideId);
-      socket.emit("chat-read", { rideId, sender: currentRole });
-    };
-
-    if (socket.connected) {
-      joinRoom();
-    }
-    
-    socket.on("connect", joinRoom);
-    
-    socket.on("chat-message", (message: Message) => {
-      let wasAdded = false;
-      setMessages(prev => {
-        // Prevent duplicate messages on the sender's UI
-        const isDuplicate = prev.some(
-          m => (message._id && m._id === message._id) || (message.id && m.id === message.id)
-        );
-        if (isDuplicate) return prev;
-        wasAdded = true;
-        return [...prev, message];
-      });
-
+    const joinRoom = () => socket.emit("join-booking", rideId);
+    const reconnect = () => { joinRoom(); setReload(n => n + 1); };
+    if (socket.connected) joinRoom();
+    const incoming = (message: Message) => {
+      const key = message._id ?? message.id;
+      if (message.rideId !== rideId || !key || seen.current.has(key)) return;
+      seen.current.add(key);
+      setMessages(prev => [...prev, message]);
       if (message.sender !== currentRole) {
-        setTimeout(() => {
-          if (wasAdded) {
-            playNotificationSound("receive");
-            triggerHapticFeedback();
-            onNewMessage?.(message);
-          }
-        }, 0);
-        // Since chat is active/open, immediately mark incoming message as read
-        socket.emit("chat-read", { rideId, sender: currentRole });
-        void axios.post(`/api/chat/read`, { rideId });
+        playNotificationSound("receive");
+        triggerHapticFeedback();
+        notify(message);
       }
-    });
-
-    socket.on("chat-read", (data: { sender: string }) => {
-      if (data.sender !== currentRole) {
-        setMessages(prev =>
-          prev.map(msg =>
-            msg.sender === currentRole ? { ...msg, status: "read" } : msg
-          )
-        );
-      }
-    });
-
-    socket.on("chat-typing", (data: { sender: string; isTyping: boolean }) => {
-      if (data.sender !== currentRole) {
-        setIsTyping(data.isTyping);
-      }
-    });
-
-    return () => { 
-      socket.off("connect", joinRoom);
-      socket.off("chat-message"); 
-      socket.off("chat-read");
-      socket.off("chat-typing");
+    };
+    const read = (data: { rideId: string; sender: string }) => {
+      if (data.rideId !== rideId || data.sender === currentRole) return;
+      setMessages(prev => prev.map(msg =>
+        msg.sender === currentRole && msg._id ? { ...msg, status: "read" } : msg
+      ));
+    };
+    const typing = (data: { rideId: string; sender: string; isTyping: boolean }) => {
+      if (data.rideId === rideId && data.sender !== currentRole) setIsTyping(data.isTyping);
+    };
+    socket.on("connect", reconnect);
+    socket.on("chat-message", incoming);
+    socket.on("chat-read", read);
+    socket.on("chat-typing", typing);
+    return () => {
+      socket.off("connect", reconnect);
+      socket.off("chat-message", incoming);
+      socket.off("chat-read", read);
+      socket.off("chat-typing", typing);
+      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
     };
   }, [rideId, currentRole]);
 
+  const unread = messages.some(m => m.sender !== currentRole && m.status !== "read");
   useEffect(() => {
-    if (chatOpen) {
-      setTimeout(() => {
-        messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-      }, 80);
-    }
+    if (!chatOpen || !unread) return;
+    let pending = false;
+    const markRead = async () => {
+      if (document.hidden || pending) return;
+      pending = true;
+      const batch = new Set(messages);
+      try {
+        await axios.post("/api/chat/read", { rideId }, { timeout: 10000 });
+        getSocket().emit("chat-read", { rideId, sender: currentRole });
+        setMessages(prev => prev.map(m => batch.has(m) && m.sender !== currentRole ? { ...m, status: "read" } : m));
+      } catch {
+        pending = false;
+      }
+    };
+    const timer = setTimeout(markRead, 300);
+    document.addEventListener("visibilitychange", markRead);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", markRead);
+    };
+  }, [chatOpen, currentRole, rideId, messages, unread]);
+
+  useEffect(() => {
+    if (!chatOpen) return;
+    const timer = setTimeout(() => {
+      messagesEndRef.current?.scrollIntoView({ block: "nearest", behavior: "instant" });
+    }, 320);
+    return () => clearTimeout(timer);
   }, [chatOpen]);
 
   const handleInputChange = (val: string) => {
@@ -178,6 +184,7 @@ function RideConversation({
     setIsMeTyping(false);
     socket.emit("chat-typing", { rideId, sender: currentRole, isTyping: false });
 
+    setSendFailed(false);
     // Append temporary message for instant local UI rendering
     const tempId = `temp-${++localSequence.current}`;
     const tempMessage: Message = {
@@ -203,14 +210,16 @@ function RideConversation({
       if (!message?.text) throw new Error("Message was not saved");
       
       // Replace temporary message with the actual database-persisted message
-      setMessages(prev =>
-        prev.map(m => (m.id === tempId ? message : m))
-      );
+      seen.current.add(message._id);
+      setMessages(prev => prev.some(m => m._id === message._id)
+        ? prev.filter(m => m.id !== tempId)
+        : prev.map(m => (m.id === tempId ? message : m)));
 
       socket.emit("chat-message", message);
     } catch (err) {
       console.error("Failed to send message:", err);
-      // Remove temporary message on failure
+      setSendFailed(true);
+      setInput(current => current ? text + " " + current : text);
       setMessages(prev => prev.filter(m => m.id !== tempId));
     }
   };
@@ -263,10 +272,12 @@ function RideConversation({
         </div>
         <div className="flex-1 min-w-0">
           <p className="text-sm font-bold text-zinc-900 leading-none">{otherName}</p>
-          <p className="text-[11px] text-emerald-500 font-semibold mt-0.5">Active now</p>
+          <p className="text-[11px] text-emerald-500 font-semibold mt-0.5">Trip chat</p>
         </div>
       </div>
 
+      {historyFailed && <button onClick={() => setReload(n => n + 1)} className="min-h-11 bg-amber-50 text-xs text-amber-900">Chat history unavailable · Retry</button>}
+      {sendFailed && <p role="alert" className="bg-amber-50 p-2 text-xs text-amber-900">Send unconfirmed. Check the conversation before retrying.</p>}
       {/* ── MESSAGES ── */}
       <div
         ref={containerRef}
@@ -427,7 +438,7 @@ function RideConversation({
                 <div className="flex items-center gap-1.5">
                   <Sparkles size={12} className="text-violet-500" />
                   <span className="text-[11px] font-semibold text-zinc-500 uppercase tracking-wider">
-                    AI Suggestions
+                    Quick replies
                   </span>
                 </div>
                 <button onClick={() => setShowAI(false)}>
@@ -488,13 +499,13 @@ function RideConversation({
             value={input}
             onChange={e => handleInputChange(e.target.value)}
             onKeyDown={e => e.key === "Enter" && !e.shiftKey && sendMessage(input)}
-            placeholder="Message…"
+            aria-label="Ride message" placeholder="Message…"
             className="flex-1 bg-transparent text-sm text-zinc-900 placeholder:text-zinc-400 focus:outline-none py-1.5 min-w-0"
           />
 
           <motion.button
             whileTap={{ scale: 0.88 }}
-            onClick={() => sendMessage(input)}
+            aria-label="Send message" onClick={() => sendMessage(input)}
             disabled={!input.trim()}
             className={`shrink-0 w-8 h-8 rounded-xl flex items-center justify-center transition-all ${
               input.trim()

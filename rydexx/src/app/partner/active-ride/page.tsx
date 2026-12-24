@@ -1,5 +1,7 @@
 "use client";
 
+import QuickContact from "@/components/ride/QuickContact";
+import TripProgress from "@/components/ride/TripProgress";
 import RideSafety from "@/components/RideSafety";
 
 import { ActionBar } from "./ActionBar";
@@ -30,7 +32,7 @@ import { IVehicle } from "@/models/vehicle.model";
 import RideChat from "@/components/RideChat";
 import { useActiveRideTracking } from "@/components/partner/PartnerLiveTracker";
 import { useRideWakeLock } from "@/hooks/useRideWakeLock";
-import { useSharedLocation } from "@/hooks/useSharedLocation";
+import { retryLocation, useSharedLocation } from "@/hooks/useSharedLocation";
 
 const LiveRideMap = dynamic(() => import("@/components/LiveTrackingMap"), {
   ssr: false,
@@ -448,11 +450,8 @@ export default function DriverRidePage() {
     setRealtimeToast,
     onChatToggle: () => {
       if (!canChat) return;
-      setChatOpen((v) => {
-        const next = !v;
-        if (next) setUnreadCount(0);
-        return next;
-      });
+      if (!chatOpen) setUnreadCount(0);
+      setChatOpen(!chatOpen);
     },
   };
 
@@ -484,9 +483,9 @@ export default function DriverRidePage() {
             setEtaToDrop(durationToDrop);
           }}
         />
-        {tracking && !driverPos && <span role="status" className="absolute top-[max(16px,env(safe-area-inset-top))] left-4 rounded-xl bg-white px-3 py-2 text-xs shadow">
-          {gpsError?.code === 1 ? "Enable location access for navigation" : "Waiting for GPS"}
-        </span>}
+        {tracking && !driverPos && <button type="button" onClick={retryLocation} className="absolute top-[max(16px,env(safe-area-inset-top))] left-4 rounded-xl bg-white px-3 py-2 text-xs shadow">
+          {gpsError?.code === 1 ? "Enable location access for navigation" : "Waiting for GPS"} · Retry GPS
+        </button>}
         {/* Mock GPS button — development only, stripped from production build */}
         {process.env.NODE_ENV !== "production" && handleMockGPS && (
           <button
@@ -501,7 +500,7 @@ export default function DriverRidePage() {
 
       <aside className={`relative z-20 flex shrink-0 flex-col rounded-t-3xl bg-white text-zinc-950 shadow-xl lg:h-full lg:w-[420px] lg:rounded-none ${expanded ? "h-[82dvh]" : "max-h-[75dvh] lg:max-h-none"}`}>
         <div className="flex items-center gap-2 pr-4">
-        <button type="button" aria-expanded={expanded} onClick={() => setExpanded(value=>!value)}
+        <button type="button" aria-expanded={expanded} onClick={() => { if (expanded) setChatOpen(false); setExpanded(!expanded); }}
           className="flex min-h-14 min-w-0 flex-1 items-center justify-between gap-2 pl-5 py-3 text-left lg:pointer-events-none">
           <span className="min-w-0"><strong className="block text-base">{cfg.label}</strong>
             <span className="block truncate text-sm text-zinc-600">{dropLeg ? booking.dropAddress : booking.pickupAddress}</span>
@@ -519,6 +518,10 @@ export default function DriverRidePage() {
           <Navigation size={17}/> Maps
         </a>}
         </div>
+        {!expanded && canChat && <QuickContact name={booking.user?.name || "Rider"} phone={booking.userMobileNumber}
+          detail="Pickup contact" unread={unreadCount} openChat={() => {
+            setExpanded(true); setChatOpen(true); setUnreadCount(0);
+          }} />}
         {dropLeg && <p className="px-5 text-xs font-semibold text-zinc-700">{getPaymentSummary(booking).label}</p>}
         {syncFailed && <button role="status" onClick={()=>fetchActiveBooking(true)} className="bg-amber-50 p-3 text-sm">Ride update delayed · Retry</button>}
         <div className={`min-h-0 flex-1 overflow-y-auto overscroll-contain lg:block ${expanded ? "" : "hidden"}`}>
@@ -568,11 +571,11 @@ function PanelContent({
 }) {
   return (
     <div className="flex flex-col pt-5 pb-4 gap-3">
-      {/* ETA + FARE */}
+      <TripProgress status={status} />
       {isActive && (
         <div className="mx-5 lg:mx-6 grid grid-cols-2 gap-2">
           <div className="bg-zinc-50 border border-zinc-100 rounded-2xl p-4 flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-zinc-100 flex items-center justify-center shrink-o">
+            <div className="w-9 h-9 rounded-xl bg-zinc-100 flex items-center justify-center shrink-0">
               <Clock size={16} className="text-zinc-600" />
             </div>
             <div>
@@ -585,7 +588,7 @@ function PanelContent({
             </div>
           </div>
           <div className="bg-zinc-950 rounded-2xl p-4 flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center shrink-o">
+            <div className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center shrink-0">
               <IndianRupee size={16} className="text-white" />
             </div>
             <div>
@@ -609,7 +612,7 @@ function PanelContent({
           className="mx-5 lg:mx-6"
         >
           <div className="bg-zinc-950 rounded-2xl p-4 flex items-center gap-4">
-            <div className="relative shrink-o">
+            <div className="relative shrink-0">
               <div className="w-14 h-14 rounded-xl bg-zinc-800 flex items-center justify-center">
                 <User2 size={26} className="text-zinc-300" />
               </div>
@@ -620,7 +623,7 @@ function PanelContent({
                 <p className="text-white font-bold text-base truncate">
                   {booking.user?.name || "Customer"}
                 </p>
-                <div className="flex items-center gap-1 bg-white/10 px-2 py-1 rounded-full shrink-o">
+                <div className="flex items-center gap-1 bg-white/10 px-2 py-1 rounded-full shrink-0">
                   <IndianRupee size={10} className="text-amber-400" />
                   <span className="text-white text-xs font-semibold">
                     {booking.fare}
@@ -671,6 +674,7 @@ function PanelContent({
       {/* CHAT — confirmed only */}
       {canChat && (
         <motion.div
+          inert={!chatOpen}
           animate={{
             height: chatOpen ? "auto" : 0,
             opacity: chatOpen ? 1 : 0,
@@ -704,7 +708,7 @@ function PanelContent({
       {booking?.vehicle && (
         <div className="mx-5 lg:mx-6">
           <div className="bg-zinc-50 border border-zinc-100 rounded-2xl p-4 flex items-center gap-3">
-            <div className="w-11 h-11 rounded-xl bg-zinc-900 flex items-center justify-center shrink-o">
+            <div className="w-11 h-11 rounded-xl bg-zinc-900 flex items-center justify-center shrink-0">
               <Car size={18} className="text-white" />
             </div>
             <div className="flex-1 min-w-0">
@@ -716,7 +720,7 @@ function PanelContent({
               </p>
             </div>
             {booking.vehicle.vehicleNumber && (
-              <div className="shrink-o bg-zinc-900 px-3 py-1.5 rounded-lg">
+              <div className="shrink-0 bg-zinc-900 px-3 py-1.5 rounded-lg">
                 <p className="text-white text-xs font-black tracking-widest font-mono">
                   {booking.vehicle.vehicleNumber}
                 </p>
@@ -730,7 +734,7 @@ function PanelContent({
       <div className="mx-5 lg:mx-6">
         <div className="bg-zinc-50 border border-zinc-100 rounded-2xl overflow-hidden">
           <div className="flex gap-3 p-4 border-b border-zinc-100">
-            <div className="flex flex-col items-center shrink-o pt-1">
+            <div className="flex flex-col items-center shrink-0 pt-1">
               <div className="w-3 h-3 rounded-full bg-zinc-900 border-2 border-white shadow-sm" />
               <div className="w-px bg-zinc-200 mt-1" style={{ height: 20 }} />
             </div>
@@ -744,7 +748,7 @@ function PanelContent({
             </div>
           </div>
           <div className="flex gap-3 p-4">
-            <div className="shrink-o pt-1">
+            <div className="shrink-0 pt-1">
               <div className="w-3 h-3 rounded-sm bg-zinc-900 border-2 border-white shadow-sm" />
             </div>
             <div className="flex-1 min-w-0">
@@ -1129,7 +1133,7 @@ function FailedScreen({
 
         {booking.user && (
           <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4 flex items-center gap-3 mb-4 text-left">
-            <div className="w-10 h-10 rounded-xl bg-zinc-800 flex items-center justify-center shrink-o">
+            <div className="w-10 h-10 rounded-xl bg-zinc-800 flex items-center justify-center shrink-0">
               <User2 size={18} className="text-zinc-400" />
             </div>
             <div>
@@ -1145,7 +1149,7 @@ function FailedScreen({
 
         <div className="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden mb-6 text-left">
           <div className="flex gap-3 p-4 border-b border-zinc-800">
-            <div className="flex flex-col items-center shrink-o pt-1">
+            <div className="flex flex-col items-center shrink-0 pt-1">
               <div className="w-2.5 h-2.5 rounded-full bg-zinc-600" />
               <div className="w-px bg-zinc-700 mt-1" style={{ height: 18 }} />
             </div>
@@ -1159,7 +1163,7 @@ function FailedScreen({
             </div>
           </div>
           <div className="flex gap-3 p-4">
-            <div className="shrink-o pt-1">
+            <div className="shrink-0 pt-1">
               <div className="w-2.5 h-2.5 rounded-sm bg-zinc-600" />
             </div>
             <div className="flex-1 min-w-0">

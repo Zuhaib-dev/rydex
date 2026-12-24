@@ -1,5 +1,7 @@
 "use client";
 
+import QuickContact from "@/components/ride/QuickContact";
+import TripProgress from "@/components/ride/TripProgress";
 import RideSafety from "@/components/RideSafety";
 
 import dynamic from "next/dynamic";
@@ -21,7 +23,7 @@ import {
   Download,
 } from "lucide-react";
 import { useParams, useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import RideChat from "@/components/RideChat";
 import { useRideSocket } from "@/hooks/useRideSocket";
@@ -180,7 +182,13 @@ const PAYMENT_LABEL: Record<PaymentStatus, { label: string; cls: string }> = {
   failed: { label: "Payment Failed", cls: "bg-red-100 text-red-700" },
 };
 
-const PEEK_H = 140;
+const PEEK_H = 148;
+const wide = () => window.matchMedia("(min-width: 1024px)").matches;
+function watchLayout(update: () => void) {
+  const media = window.matchMedia("(min-width: 1024px)");
+  media.addEventListener("change", update);
+  return () => media.removeEventListener("change", update);
+}
 
 /* ══════════════════════════════════════════════════════════════════════ */
 export default function RidePage() {
@@ -217,6 +225,11 @@ export default function RidePage() {
   const gesture = useRef({start: 0, moved: false});
   const [statsPhase, setStatsPhase] = useState<RideMapPhase>();
   const [expanded, setExpanded] = useState(false);
+  const desktop = useSyncExternalStore(watchLayout, wide, () => false);
+  const resizeSheet = (open: boolean) => {
+    setExpanded(open);
+    if (!open) setChatOpen(false);
+  };
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState("");
@@ -536,11 +549,8 @@ export default function RidePage() {
     setRealtimeToast,
     onChatToggle: () => {
       if (!canChat) return;
-      setChatOpen((v) => {
-        const next = !v;
-        if (next) setUnreadCount(0);
-        return next;
-      });
+      if (!chatOpen) setUnreadCount(0);
+      setChatOpen(!chatOpen);
     },
     onCancel: handleCancel,
     onRetryPayment: handlePaymentConfirm,
@@ -674,7 +684,7 @@ export default function RidePage() {
           </div>
         </div>
         <div className="flex-1 overflow-y-auto scrollbar-hide">
-          <PanelContent {...panelProps} />
+          {desktop && <PanelContent {...panelProps} />}
         </div>
       </motion.div>
 
@@ -687,10 +697,10 @@ export default function RidePage() {
           <div role="button" tabIndex={0} aria-expanded={expanded} aria-label="Ride details"
             className="shrink-0 cursor-pointer select-none touch-none"
             onKeyDown={e => {
-              if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setExpanded(v => !v); }
+              if (e.key === "Enter" || e.key === " ") { e.preventDefault(); resizeSheet(!expanded); }
             }}
             onClick={event => {
-              if (!gesture.current.moved || event.detail === 0) setExpanded(v => !v);
+              if (!gesture.current.moved || event.detail === 0) resizeSheet(!expanded);
             }}
             onPointerDown={event => {
               gesture.current = {start:event.clientY, moved:false};
@@ -699,7 +709,7 @@ export default function RidePage() {
             onPointerUp={event => {
               const dy = event.clientY - gesture.current.start;
               gesture.current.moved = Math.abs(dy) > 30;
-              if (gesture.current.moved) setExpanded(dy < 0);
+              if (gesture.current.moved) resizeSheet(dy < 0);
             }}
           >
             <div className="pt-3 pb-1">
@@ -742,12 +752,14 @@ export default function RidePage() {
             <div className="h-px bg-zinc-100 mx-5" />
           </div>
           {!expanded && showDriver && (
-            <p className="truncate px-5 py-3 text-sm font-semibold text-zinc-800">
-              {[booking.driver?.name, booking.vehicle?.vehicleModel, booking.vehicle?.vehicleNumber ?? booking.vehicle?.number].filter(Boolean).join(" · ")}
-            </p>
+            <QuickContact name={booking.driver?.name || "Driver"} phone={booking.driverMobileNumber}
+              detail={[booking.vehicle?.vehicleNumber ?? booking.vehicle?.number, booking.vehicle?.vehicleModel].filter(Boolean).join(" · ")}
+              unread={unreadCount} openChat={canChat ? () => {
+                setExpanded(true); setChatOpen(true); setUnreadCount(0);
+              } : undefined} />
           )}
           <div inert={!expanded} className={expanded ? "min-h-0 flex-1 overflow-y-auto overscroll-contain pb-[max(32px,env(safe-area-inset-bottom))]" : "invisible"}>
-            <PanelContent {...panelProps} />
+            {!desktop && <PanelContent {...panelProps} />}
           </div>
         </motion.div>
       </div>
@@ -1291,7 +1303,7 @@ function FailedScreen({
         {/* Route recap */}
         <div className="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden mb-6 text-left">
           <div className="flex gap-3 p-4 border-b border-zinc-800">
-            <div className="flex flex-col items-center shrink-o pt-1">
+            <div className="flex flex-col items-center shrink-0 pt-1">
               <div className="w-2.5 h-2.5 rounded-full bg-zinc-600" />
               <div className="w-px bg-zinc-700 mt-1" style={{ height: 18 }} />
             </div>
@@ -1305,7 +1317,7 @@ function FailedScreen({
             </div>
           </div>
           <div className="flex gap-3 p-4">
-            <div className="shrink-o pt-1">
+            <div className="shrink-0 pt-1">
               <div className="w-2.5 h-2.5 rounded-sm bg-zinc-600" />
             </div>
             <div className="flex-1 min-w-0">
@@ -1372,7 +1384,7 @@ function PanelContent({
       }}
       className="flex flex-col pt-5 pb-6 gap-3"
     >
-      {/* SEARCHING (requested) */}
+      <TripProgress status={status} />
       {status === "requested" && (
         <div className="mx-5 lg:mx-6">
           <div className="relative overflow-hidden rounded-2xl border border-zinc-100 bg-zinc-50 p-5">
@@ -1424,7 +1436,7 @@ function PanelContent({
         showDriver && (
         <div className="mx-5 lg:mx-6 grid grid-cols-2 gap-2">
           <div className="bg-zinc-50 border border-zinc-100 rounded-2xl p-4 flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-zinc-100 flex items-center justify-center shrink-o">
+            <div className="w-9 h-9 rounded-xl bg-zinc-100 flex items-center justify-center shrink-0">
               <Clock size={16} className="text-zinc-600" />
             </div>
             <div>
@@ -1437,7 +1449,7 @@ function PanelContent({
             </div>
           </div>
           <div className="bg-zinc-950 rounded-2xl p-4 flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center shrink-o">
+            <div className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center shrink-0">
               <IndianRupee size={16} className="text-white" />
             </div>
             <div>
@@ -1461,7 +1473,7 @@ function PanelContent({
           className="mx-5 lg:mx-6"
         >
           <div className="bg-zinc-950 rounded-2xl p-4 flex items-center gap-4">
-            <div className="relative shrink-o">
+            <div className="relative shrink-0">
               <div className="w-14 h-14 rounded-xl bg-zinc-800 flex items-center justify-center">
                 <User2 size={26} className="text-zinc-300" />
               </div>
@@ -1531,6 +1543,7 @@ function PanelContent({
       {/* CHAT — confirmed only */}
       {canChat && (
         <motion.div
+          inert={!chatOpen}
           animate={{
             height: chatOpen ? "auto" : 0,
             opacity: chatOpen ? 1 : 0,
@@ -1564,7 +1577,7 @@ function PanelContent({
       <div className="mx-5 lg:mx-6">
         <div className="bg-zinc-50 border border-zinc-100 rounded-2xl overflow-hidden">
           <div className="flex gap-3 p-4 border-b border-zinc-100">
-            <div className="flex flex-col items-center shrink-o pt-1">
+            <div className="flex flex-col items-center shrink-0 pt-1">
               <div className="w-3 h-3 rounded-full bg-zinc-900 border-2 border-white shadow-sm" />
               <div className="w-px bg-zinc-200 mt-1" style={{ height: 20 }} />
             </div>
@@ -1589,7 +1602,7 @@ function PanelContent({
             </div>
           </div>
           <div className="flex gap-3 p-4">
-            <div className="shrink-o pt-1">
+            <div className="shrink-0 pt-1">
               <div className="w-3 h-3 rounded-sm bg-zinc-900 border-2 border-white shadow-sm" />
             </div>
             <div className="flex-1 min-w-0">
@@ -1618,7 +1631,7 @@ function PanelContent({
       {booking.vehicle && showDriver && (
         <div className="mx-5 lg:mx-6">
           <div className="bg-zinc-50 border border-zinc-100 rounded-2xl p-4 flex items-center gap-3">
-            <div className="w-11 h-11 rounded-xl bg-zinc-900 flex items-center justify-center shrink-o">
+            <div className="w-11 h-11 rounded-xl bg-zinc-900 flex items-center justify-center shrink-0">
               <Car size={18} className="text-white" />
             </div>
             <div className="flex-1 min-w-0">
@@ -1629,7 +1642,7 @@ function PanelContent({
                 {booking.vehicle.vehicleModel}
               </p>
             </div>
-            <div className="shrink-o bg-zinc-900 px-3 py-1.5 rounded-lg">
+            <div className="shrink-0 bg-zinc-900 px-3 py-1.5 rounded-lg">
               <p className="text-white text-xs font-black tracking-widest font-mono">
                 {booking.vehicle.vehicleNumber ?? booking.vehicle.number}
               </p>
