@@ -271,7 +271,7 @@ function SearchContent() {
           <div role="status" className="rounded-2xl border border-zinc-200 p-4 text-sm">
             {!valid ? "Edit your trip to confirm both locations." : !fits ? "Choose a larger vehicle or edit your passenger count." :
               loading ? <span className="flex items-center gap-2"><Loader2 className="animate-spin" size={16}/>Checking nearby drivers…</span> :
-              availabilityError ? "Unable to check availability. Retrying…" : !vehicle ?
+              availabilityError ? availabilityError : !vehicle ?
               "No " + option.label.toLowerCase() + " available within " + (searchRadiusKm ?? 15) + " km. Try another category." :
               <>
                 <div className="flex items-center justify-between gap-2 font-bold">

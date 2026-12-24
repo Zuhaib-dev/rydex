@@ -55,3 +55,25 @@ it("recovers an empty search after a missed driver notification", async () => {
     vi.useRealTimers();
   }
 });
+
+it("respects rate limits through socket updates and distinguishes service errors from no vehicles", async () => {
+  vi.useFakeTimers();
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(new Response("",{status:429, headers:{"Retry-After":"12"}}))
+    .mockResolvedValueOnce(new Response("gateway timeout",{status:504}))
+    .mockResolvedValueOnce(new Response("",{status:401}));
+  vi.stubGlobal("fetch",fetcher);
+  const hook = renderHook(() => useNearbyVehicles<string>(34,74,"car",true));
+  const tick = (ms:number) => act(async () => {await vi.advanceTimersByTimeAsync(ms);});
+  try {
+    await tick(1);
+    expect(hook.result.current.availabilityError).toContain("429");
+    socket.emit("driver-availability-updated");
+    await tick(11000);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await tick(1000);
+    expect(hook.result.current.availabilityError).toContain("504");
+    await tick(8000);
+    expect(hook.result.current.availabilityError).toContain("Sign in");
+  } finally {hook.unmount();vi.unstubAllGlobals();vi.useRealTimers();}
+});

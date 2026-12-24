@@ -14,10 +14,14 @@ import { bookingRetryAfter } from "@/lib/bookingRateLimit";
 import { nearbyVehiclesSchema } from "@/lib/validations/vehicle";
 
 export async function POST(req: NextRequest) {
+  let stage = "session";
+  const started = Date.now();
   try {
     const session = await auth();
     if (!session?.user?.id) return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
+    stage = "database";
     await connectDb();
+    stage = "limit";
     const retry = await bookingRetryAfter("nearby", session.user.id);
     if (retry) {
       return NextResponse.json({ message: "Too many searches" }, {
@@ -40,6 +44,7 @@ export async function POST(req: NextRequest) {
     const resolvedType = vehicleType || "car";
 
     const points: LngLat[] = [];
+    stage = "search";
     const result = await findPartnerWithRadiusExpansion({
       pickupCoordinates, vehicleType: resolvedType, skipLock: true,
       collectPreview: coords => points.push(coords),
@@ -52,6 +57,7 @@ export async function POST(req: NextRequest) {
     }
     const { match: nearest, radiusMeters } = result;
 
+    stage = "vehicle";
     const vehicle = await Vehicle.findOne({
       _id: nearest.vehicleId, owner: nearest.partnerId, status: "approved",
       isActive: true, type: resolvedType,
@@ -71,7 +77,11 @@ export async function POST(req: NextRequest) {
 
     });
   } catch (error) {
-    console.error("Nearby vehicles error:", error);
+    console.error("Nearby vehicles error", {
+      stage, elapsedMs: Date.now() - started,
+      name: error instanceof Error ? error.name : "Unknown",
+      code: error instanceof Error && "code" in error && typeof error.code === "number" ? error.code : undefined,
+    });
     return NextResponse.json({ success: false }, { status: 500 });
   }
 }
