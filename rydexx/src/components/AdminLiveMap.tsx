@@ -254,6 +254,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
 
   const selectAndZoomToDriver = (driverId: string) => {
     setSelectedDriverId(driverId);
+    if (window.innerWidth < 1024) setLeftPanelOpen(false);
     const driver = drivers.find((d) => d._id === driverId);
     if (!driver?.location || !mapRef.current) return;
     const [lng, lat] = driver.location.coordinates;
@@ -502,25 +503,14 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
   return (
     <div className={`flex w-full overflow-hidden relative text-black bg-gray-100 ${
       isFullScreen 
-        ? "h-screen rounded-none border-none shadow-none" 
+        ? "h-dvh rounded-none border-none shadow-none"
         : "h-[700px] rounded-[2.5rem] border border-gray-100 shadow-2xl"
     }`}>
       {stale && (syncError || lastMapSync) && <button className="absolute bottom-16 left-1/2 z-50 min-h-11 -translate-x-1/2 rounded-xl bg-amber-200 px-4 text-xs font-bold text-black" onClick={() => void mutateLive()}>
         Tower data delayed · Retry sync
       </button>}
-      {/* ── BACK NAVIGATION (FULL SCREEN ONLY) ── */}
-      {isFullScreen && (
-        <Link
-          href="/?tab=overview"
-          className="absolute z-50 top-4 right-4 bg-black/90 backdrop-blur text-white px-4 py-2.5 rounded-full text-xs font-black uppercase tracking-wider flex items-center gap-2 hover:bg-black transition-all shadow-xl hover:scale-105"
-        >
-          <ChevronLeft size={16} />
-          Exit Tower
-        </Link>
-      )}
-
       {/* ── LEFT PANEL: ASSET DIRECTORY ── */}
-      <aside className={`h-full border-r border-gray-100 flex flex-col bg-white transition-all duration-300 relative z-30 shrink-0 ${
+      <aside inert={!leftPanelOpen} className={`absolute left-0 h-full max-w-full border-r border-gray-100 flex flex-col bg-white transition-all duration-300 lg:relative z-[55] shrink-0 ${
         leftPanelOpen ? "w-[310px]" : "w-0 overflow-hidden border-r-0"
       }`}>
         <div className="p-5 border-b border-gray-50 flex items-center justify-between">
@@ -535,7 +525,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
           </div>
           <button aria-label="Close driver directory"
             onClick={() => setLeftPanelOpen(false)}
-            className="h-8 w-8 rounded-lg border border-gray-100 text-gray-400 hover:text-black flex items-center justify-center"
+            className="h-11 w-11 rounded-lg border border-gray-100 text-gray-600 hover:text-black flex items-center justify-center"
           >
             <ChevronLeft size={16} />
           </button>
@@ -705,6 +695,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
                 }`}
                 onClick={() => {
                   setDispatchTargetRideId(ride._id);
+                  if (window.innerWidth < 1024) setLeftPanelOpen(false);
                   if (mapRef.current) {
                     mapRef.current.flyTo({
                       center: ride.pickupLocation.coordinates,
@@ -743,12 +734,15 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
             )}
           </div>
         )}
+        {isFullScreen && <Link href="/?tab=overview" className="flex min-h-12 shrink-0 items-center justify-center gap-2 border-t text-xs font-bold">
+          <ChevronLeft size={16}/> Exit Tower
+        </Link>}
       </aside>
 
       {/* ── EXPAND SIDEBAR BUTTON ── */}
       {!leftPanelOpen && (
         <button
-          onClick={() => setLeftPanelOpen(true)}
+          aria-label="Open driver directory" onClick={() => { if (window.innerWidth < 1024) setSelectedDriverId(null); setLeftPanelOpen(true); }}
           className="absolute left-4 top-1/2 -translate-y-1/2 z-40 h-10 w-10 bg-white border border-gray-200 rounded-full flex items-center justify-center text-gray-600 hover:text-black shadow-lg"
           title="Open Asset directory"
         >
@@ -757,7 +751,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
       )}
 
       {/* ── CENTRAL MAP VIEWPORT ── */}
-      <div className="flex-1 h-full relative bg-gray-100">
+      <div className="flex-1 min-w-0 h-full relative bg-gray-100">
         {/* Floating Top Dashboard Stats Bar */}
         <div className="absolute left-4 top-4 z-40 grid w-[min(540px,calc(100%-32px))] grid-cols-2 gap-2 sm:grid-cols-4 pointer-events-auto">
           <ControlTowerMetric
@@ -818,7 +812,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
         {/* SOS Alert Banner */}
         {hasSos && (
           <div
-            className="absolute top-20 left-4 right-4 z-40 transition-opacity pointer-events-auto"
+            className="absolute top-36 sm:top-20 left-4 right-4 z-40 transition-opacity pointer-events-auto"
 
           >
             <div className="bg-red-600 rounded-xl px-4 py-3 flex items-center justify-between gap-4 shadow-xl">
@@ -1089,7 +1083,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
         )}
 
         {/* Mini Legend Overlay */}
-        <div className="absolute bottom-4 left-4 bg-black/85 backdrop-blur-md px-3.5 py-3 rounded-2xl border border-white/10 text-[10px] text-white/80 space-y-2 pointer-events-none shadow-xl">
+        <div className="hidden sm:block absolute bottom-4 left-4 bg-black/85 backdrop-blur-md px-3.5 py-3 rounded-2xl border border-white/10 text-[10px] text-white/80 space-y-2 pointer-events-none shadow-xl">
           <div className="flex items-center gap-2">
             <span className="h-2 w-2 rounded-full bg-blue-500 animate-pulse" />
             <span>Active Ride Path</span>
@@ -1116,7 +1110,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
             initial={{ width: 0, opacity: 0 }}
             animate={{ width: 300, opacity: 1 }}
             exit={{ width: 0, opacity: 0 }}
-            className="w-[300px] border-l border-gray-100 flex flex-col bg-white shrink-0 relative z-30 h-full"
+            className="absolute right-0 z-[60] flex h-full max-w-full shrink-0 flex-col border-l border-gray-100 bg-white lg:relative"
           >
             <div className="p-5 border-b border-gray-50 flex items-center justify-between">
               <div>
@@ -1125,9 +1119,9 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
                 </h3>
                 <p className="text-[9px] text-gray-400 font-bold uppercase mt-0.5">Asset ID: #{selectedDriver._id.slice(-6).toUpperCase()}</p>
               </div>
-              <button 
+              <button aria-label="Close driver inspector"
                 onClick={() => { setSelectedDriverId(null); setFollowMode(false); }}
-                className="h-8 w-8 rounded-lg border border-gray-100 text-gray-400 hover:text-black flex items-center justify-center"
+                className="h-11 w-11 rounded-lg border border-gray-100 text-gray-600 hover:text-black flex items-center justify-center"
               >
                 <X size={16} />
               </button>

@@ -20,7 +20,7 @@ export default async function ControlTowerPage() {
   }
 
   return (
-    <div className="w-full h-screen bg-black overflow-hidden relative">
+    <div className="w-full h-dvh bg-black overflow-hidden relative">
       <AdminRealtimeProvider>
         <AdminLiveMap isFullScreen={true} />
       </AdminRealtimeProvider>
