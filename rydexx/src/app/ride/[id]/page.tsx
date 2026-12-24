@@ -21,7 +21,7 @@ import {
   Download,
 } from "lucide-react";
 import { useParams, useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import RideChat from "@/components/RideChat";
 import { useRideSocket } from "@/hooks/useRideSocket";
@@ -249,10 +249,12 @@ export default function RidePage() {
     }
   };
 
-  const fetchBooking = async (silent = false) => {
+  const revision = useRef(0);
+  const fetchBooking = useCallback(async (silent = false) => {
+    const request = ++revision.current;
     try {
       if (!silent) setLoading(true);
-      const res = await fetch(`/api/booking/${id}`);
+      const res = await fetch(`/api/booking/${id}`, { cache: "no-store", signal: AbortSignal.timeout(10000) });
       
       if (res.status === 401) {
         router.push("/");
@@ -270,7 +272,10 @@ export default function RidePage() {
       }
       
       const data = await res.json();
+      if (request !== revision.current) return;
+      setError(null);
       setBooking(data);
+      if (silent) return;
       setPickupPos([
         data.pickupLocation.coordinates[1],
         data.pickupLocation.coordinates[0],
@@ -284,7 +289,7 @@ export default function RidePage() {
     } finally {
       if (!silent) setLoading(false);
     }
-  };
+  }, [id, router]);
 
   const loadRazorpayScript = () => {
     return new Promise((resolve) => {
@@ -346,8 +351,8 @@ export default function RidePage() {
   };
 
   useEffect(() => {
-    fetchBooking();
-  }, [id]);
+    void fetchBooking();
+  }, [fetchBooking]);
 
   // If the app was reopened while payment was still in progress, resume the
   // checkout flow instead of leaving the rider on a half-ready tracking view.
@@ -372,7 +377,17 @@ export default function RidePage() {
     initialDriverLocation: driverInitialLoc,
   });
 
+  // Keep tracking when the realtime channel stalls. Never display a stale fix.
+  useEffect(() => {
+    if (!booking?.status || isLive || !["confirmed", "arriving", "arrived", "started"].includes(booking.status)) return;
+    const timer = setInterval(() => {
+      if (!document.hidden) void fetchBooking(true);
+    }, 12000);
+    return () => clearInterval(timer);
+  }, [booking?.status, fetchBooking, isLive]);
+
   useBookingRealtime<BookingDetails>({
+    onPatch: () => { revision.current++; },
     bookingId: id as string | undefined,
     enabled: Boolean(id && booking),
     setBooking,
@@ -410,7 +425,7 @@ export default function RidePage() {
     if (!booking.pickupOtp && !booking.dropOtp) {
       setOtpBanner(null);
     }
-  }, [booking?.pickupOtp, booking?.dropOtp, booking?.status, otpDismissed]);
+  }, [booking, otpDismissed]);
 
   /* ── CANCEL ── */
   const handleCancel = async () => {
@@ -484,7 +499,7 @@ export default function RidePage() {
     !!booking.driver;
 
   const rawEta = mapPhase === "ongoing" ? etaToDrop : etaToPickup;
-  const displayEta = isLive && statsPhase === mapPhase && status !== "arrived" && rawEta > 0
+  const displayEta = driverPos && statsPhase === mapPhase && status !== "arrived" && rawEta > 0
     ? Math.ceil(rawEta) : 0;
   const displayDistance =
     mapPhase === "ongoing" || status === "started"
@@ -605,7 +620,7 @@ export default function RidePage() {
               </span>
             </div>
             {showDriver && <RideSafety key={booking._id} id={booking._id} active triggered={booking.sosTriggered}
-              position={status === "started" && isLive ? driverPos : null} route={booking.routePolyline}
+              position={status === "started" ? driverPos : null} route={booking.routePolyline}
               onAlert={() => void fetchBooking(true)} />}
             {showDriver && (
               <div
@@ -618,7 +633,7 @@ export default function RidePage() {
                 }`}
               >
                 {isLive ? <Wifi size={12} /> : <WifiOff size={12} />}
-                {isLive ? "Live GPS" : connectionStatus === "reconnecting" ? "Reconnecting" : connectionStatus === "disconnected" ? "Disconnected" : lastLocationAt && !driverPos ? "GPS delayed" : "Syncing"}
+                {isLive ? "Live GPS" : driverPos ? "Recent GPS" : connectionStatus === "reconnecting" ? "Reconnecting" : connectionStatus === "disconnected" ? "Disconnected" : lastLocationAt && !driverPos ? "GPS delayed" : "Syncing"}
               </div>
             )}
           </div>

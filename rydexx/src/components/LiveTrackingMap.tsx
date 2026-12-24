@@ -281,7 +281,7 @@ export default function LiveRideMap({
     progress: liveProgress,
     nextTurnStep: realNextTurnStep,
     nextTurnDistance: realNextTurnDistance,
-  } = useRealNavigation(smoothDriver, activeLegCoords, !isDriver || voiceMuted, visibleRouteSteps);
+  } = useRealNavigation(smoothDriver, activeLegCoords, !isDriver || voiceMuted, visibleRouteSteps, status === "arriving");
 
   const offRoute = (liveProgress?.offRouteMeters ?? 0) > 80;
   const remaining = visibleRouteActive && !offRoute ? liveProgress?.remainingFraction ?? 1 : 0;
@@ -654,7 +654,8 @@ export default function LiveRideMap({
                 {activeNextTurnDistance > 1000 ? `In ${(activeNextTurnDistance/1000).toFixed(1)} km` : activeNextTurnDistance > 1 ? `In ${Math.round(activeNextTurnDistance)} meters` : "Nearby"}
               </p>
               <h4 className="text-sm font-bold line-clamp-2 text-white">
-                {activeNextTurnStep ? activeNextTurnStep.instruction : "Arrived at destination"}
+                {status === "arriving" && (!activeNextTurnStep || activeNextTurnStep.type === "destination")
+                  ? "Arrive at pickup" : activeNextTurnStep?.instruction ?? "Arrived at destination"}
               </h4>
             </div>
             {isSimActive && (

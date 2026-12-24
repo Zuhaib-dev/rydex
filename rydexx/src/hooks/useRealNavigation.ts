@@ -11,6 +11,7 @@ export function useRealNavigation(
   routeCoords: [number, number][] | undefined, // [lng, lat]
   voiceMuted: boolean,
   routeInstructions?: RouteInstruction[],
+  pickup = false,
 ) {
   const lastSpokenInstructionRef = useRef("");
 
@@ -70,11 +71,11 @@ export function useRealNavigation(
       const coordinateId = nextTurn.coordinate?.map((part) => part.toFixed(4)).join(",");
       const instructionId = `${nextTurn.type}:${nextTurn.instruction}:${coordinateId ?? nextTurn.distanceFromStart.toFixed(0)}`;
       speakInstruction(`In ${Math.round(distance)} meters, ${nextTurn.instruction}`, instructionId);
-    } else if (distance < 60 && nextTurn.type === "destination") {
+    } else if (!pickup && distance < 60 && nextTurn.type === "destination") {
       const coordinateId = nextTurn.coordinate?.map((part) => part.toFixed(4)).join(",");
       speakInstruction("Approaching your destination", `destination:${coordinateId ?? "end"}`);
     }
-  }, [navigation, speakInstruction]);
+  }, [navigation, speakInstruction, pickup]);
 
   return {
     progress: navigation?.progress,
