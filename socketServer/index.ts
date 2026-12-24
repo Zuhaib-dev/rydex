@@ -153,7 +153,7 @@ function buildPushContent(
 ): { title: string; body: string; url: string } {
   const rideUrl = bookingRoomId ? `/ride/${bookingRoomId}` : "/";
   const partnerUrl = "/partner/pending-requests";
-  const notifUrl = data?.url ? String(data.url) : "/user/notifications";
+  const notifUrl = data?.url ? String(data.url) : "/notifications";
 
   if (event === "new-notification") {
     return {

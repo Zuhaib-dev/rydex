@@ -2,7 +2,7 @@ import { notifyAdminDashboard } from "@/lib/adminEvents";
 import { auth } from "@/lib/auth";
 import connectDb from "@/lib/db";
 import User from "@/models/user.model";
-import { emitToSocketServer } from "@/lib/socketServer";
+import { partnerNotification } from "@/lib/partnerNotification";
 import { NextRequest, NextResponse } from "next/server";
 
 export async function POST(
@@ -69,7 +69,6 @@ export async function POST(
           title: "video kyc done",
           message: "you're verified. now add your vehicle and you're good to go.",
           type: "KYC_APPROVED",
-          url: "/partner/onboarding",
         }
       : {
           title: "kyc didn't go through",
@@ -77,19 +76,17 @@ export async function POST(
             ? `your video kyc was rejected. reason: ${reason}. schedule a new session and try again.`
             : "your video kyc wasn't approved. contact support or book a new session.",
           type: "KYC_REJECTED",
-          url: "/partner/video-kyc",
         };
 
-    await emitToSocketServer({
+    await partnerNotification({
       userId: String(partner._id),
-      event: "new-notification",
       data: pushData,
     }).catch((err) => console.warn(`[push] KYC ${action} push failed:`, err));
 
     return NextResponse.json({
       message: `Video KYC ${action} successfully`,
     });
-  } catch (error: any) {
+  } catch (error) {
     console.error("Server error:", error);
     return NextResponse.json(
       { message: "An internal server error occurred." },

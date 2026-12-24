@@ -3,7 +3,7 @@ import { auth } from "@/lib/auth";
 import connectDb from "@/lib/db";
 import User from "@/models/user.model";
 import Vehicle from "@/models/vehicle.model";
-import { emitToSocketServer } from "@/lib/socketServer";
+import { partnerNotification } from "@/lib/partnerNotification";
 import { NextRequest, NextResponse } from "next/server";
 
 export async function GET(
@@ -112,40 +112,34 @@ export async function PUT(
     const ownerId = String(vehicle.owner);
     if (action === "approved" && user.partnerOnboardingSteps >= 8) {
       // Full activation — the most important push in the partner journey
-      await emitToSocketServer({
+      await partnerNotification({
         userId: ownerId,
-        event: "new-notification",
         data: {
           title: "you're live",
           message: "vehicle cleared, account fully activated. go online and start picking up rides.",
           type: "PARTNER_ACCOUNT_APPROVED",
-          url: "/partner/dashboard",
         },
       }).catch((err) => console.warn("[push] Partner account approval push failed:", err));
     } else if (action === "rejected") {
-      await emitToSocketServer({
+      await partnerNotification({
         userId: ownerId,
-        event: "new-notification",
         data: {
           title: "vehicle not approved",
           message: reason
             ? `we couldn't approve your vehicle. reason: ${reason}. fix it up and resubmit when ready.`
             : "your vehicle wasn't approved. check your details and resubmit.",
           type: "VEHICLE_REJECTED",
-          url: "/partner/onboarding",
         },
       }).catch((err) => console.warn("[push] Vehicle rejection push failed:", err));
     } else if (action === "suspended") {
-      await emitToSocketServer({
+      await partnerNotification({
         userId: ownerId,
-        event: "new-notification",
         data: {
           title: "vehicle suspended",
           message: reason
             ? `your vehicle was suspended. reason: ${reason}. reach out to support if you think this is a mistake.`
             : "your vehicle has been suspended by the admin. contact support for details.",
           type: "VEHICLE_SUSPENDED",
-          url: "/partner/dashboard",
         },
       }).catch((err) => console.warn("[push] Vehicle suspension push failed:", err));
     }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Bell,
@@ -16,16 +16,7 @@ import {
   Inbox,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { getSocket } from "@/lib/socket";
-
-type Notification = {
-  _id: string;
-  title: string;
-  message: string;
-  isRead: boolean;
-  createdAt: string;
-  type: string;
-};
+import { useInbox } from "@/hooks/useInbox";
 
 function getNotifMeta(type: string): {
   Icon: React.ElementType;
@@ -66,69 +57,8 @@ function timeAgo(dateStr: string) {
 
 export default function NotificationsPage() {
   const router = useRouter();
-  const [notifications, setNotifications] = useState<Notification[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [markingAll, setMarkingAll] = useState(false);
-
-  const fetchNotifications = useCallback(async () => {
-    try {
-      const res = await fetch("/api/notifications");
-      if (res.ok) {
-        const data = await res.json();
-        setNotifications(data.notifications);
-        setUnreadCount(data.unreadCount);
-      }
-    } catch {
-      // silent
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchNotifications();
-    const socket = getSocket();
-    const handleNew = (data: any) => {
-      setNotifications((prev) => [
-        {
-          _id: data._id || `tmp-${Date.now()}`,
-          title: data.title,
-          message: data.message,
-          isRead: false,
-          createdAt: data.createdAt || new Date().toISOString(),
-          type: data.type || "SYSTEM",
-        },
-        ...prev,
-      ]);
-      setUnreadCount((c) => c + 1);
-    };
-    socket.on("new-notification", handleNew);
-    return () => { socket.off("new-notification", handleNew); };
-  }, [fetchNotifications]);
-
-  const markRead = async (id: string) => {
-    const isAll = id === "all";
-    if (isAll) {
-      setMarkingAll(true);
-      setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
-      setUnreadCount(0);
-    } else {
-      setNotifications((prev) =>
-        prev.map((n) => (n._id === id ? { ...n, isRead: true } : n))
-      );
-      setUnreadCount((c) => Math.max(0, c - 1));
-    }
-    try {
-      await fetch("/api/notifications", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ notificationId: id }),
-      });
-    } finally {
-      if (isAll) setMarkingAll(false);
-    }
-  };
+  const [page, setPage] = useState(1);
+  const { notifications, unreadCount, loading, busy, markRead, hasMore, message, retry } = useInbox(page);
 
   return (
     <div className="min-h-screen bg-landing-bg text-white">
@@ -162,7 +92,7 @@ export default function NotificationsPage() {
           </div>
 
           <AnimatePresence>
-            {unreadCount > 0 && !markingAll && (
+            {unreadCount > 0 && !busy && (
               <motion.button
                 initial={{ opacity: 0, scale: 0.9 }}
                 animate={{ opacity: 1, scale: 1 }}
@@ -180,12 +110,18 @@ export default function NotificationsPage() {
 
       {/* ── CONTENT ───────────────────────────────── */}
       <main className="mx-auto max-w-2xl px-4 py-6">
+        {message && <button className="min-h-11 underline" onClick={retry}>{message} Refresh</button>}
+        {(page > 1 || hasMore) && <nav className="mb-4 flex items-center justify-between text-sm">
+          <button className="min-h-11 px-3 disabled:opacity-40" disabled={page === 1} onClick={() => setPage(page - 1)}>Newer</button>
+          <span>Page {page}</span>
+          <button className="min-h-11 px-3 disabled:opacity-40" disabled={!hasMore} onClick={() => setPage(page + 1)}>Older</button>
+        </nav>}
         {loading ? (
           <div className="flex flex-col items-center justify-center py-32 gap-4">
             <Loader2 size={28} className="animate-spin text-zinc-600" />
             <p className="text-sm text-zinc-600">Loading notifications…</p>
           </div>
-        ) : notifications.length === 0 ? (
+        ) : message && !notifications.length ? null : notifications.length === 0 ? (
           <motion.div
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
@@ -198,7 +134,7 @@ export default function NotificationsPage() {
             <div>
               <p className="text-base font-semibold text-zinc-400">All caught up</p>
               <p className="text-sm text-zinc-600 mt-1 max-w-xs">
-                No notifications yet. We'll ping you when something happens.
+                No notifications yet. We’ll ping you when something happens.
               </p>
             </div>
           </motion.div>
@@ -208,7 +144,7 @@ export default function NotificationsPage() {
               {notifications.map((n, i) => {
                 const { Icon, color, bg } = getNotifMeta(n.type);
                 return (
-                  <motion.div
+                  <motion.button disabled={busy || n.isRead}
                     key={n._id}
                     initial={{ opacity: 0, y: 10 }}
                     animate={{ opacity: 1, y: 0 }}
@@ -218,7 +154,7 @@ export default function NotificationsPage() {
                       ease: [0.22, 1, 0.36, 1],
                     }}
                     onClick={() => { if (!n.isRead) markRead(n._id); }}
-                    className={`relative flex gap-4 rounded-2xl border p-4 cursor-pointer transition-all duration-200
+                    className={`relative flex w-full text-left gap-4 rounded-2xl border p-4 cursor-pointer transition-all duration-200
                       ${
                         n.isRead
                           ? "border-white/5 bg-white/2 hover:bg-white/5"
@@ -251,11 +187,11 @@ export default function NotificationsPage() {
                           {timeAgo(n.createdAt)}
                         </span>
                       </div>
-                      <p className="mt-1 text-xs text-zinc-500 leading-relaxed line-clamp-3">
+                      <p className="mt-1 text-xs text-zinc-500 leading-relaxed break-words">
                         {n.message}
                       </p>
                     </div>
-                  </motion.div>
+                  </motion.button>
                 );
               })}
             </AnimatePresence>
@@ -264,7 +200,7 @@ export default function NotificationsPage() {
             <div className="pt-6 pb-12 text-center">
               <div className="inline-flex items-center gap-2 text-[10px] font-bold uppercase tracking-widest text-zinc-700">
                 <Bell size={10} />
-                End of notifications
+                {hasMore ? "More notifications available" : "End of notifications"}
               </div>
             </div>
           </div>

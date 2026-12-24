@@ -1,48 +1,23 @@
 "use client";
 
 import { useEffect, useState, useRef } from "react";
-import { Bell, Check, X } from "lucide-react";
+import { Bell } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { getSocket } from "@/lib/socket";
+import Link from "next/link";
+import { useInbox } from "@/hooks/useInbox";
 import toast from "react-hot-toast";
-
-type Notification = {
-  _id: string;
-  title: string;
-  message: string;
-  isRead: boolean;
-  createdAt: string;
-  type: string;
-};
 
 export default function NotificationBell() {
   const [open, setOpen] = useState(false);
-  const [notifications, setNotifications] = useState<Notification[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
-  const [loading, setLoading] = useState(true);
+  const { notifications, unreadCount, loading, markRead: markAsRead, message, retry } = useInbox();
   const bellRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    fetchNotifications();
-
     const socket = getSocket();
-    
-    const handleNewNotification = (data: any) => {
-      setNotifications((prev) => [
-        {
-          _id: data._id || Math.random().toString(36).substring(7),
-          title: data.title,
-          message: data.message,
-          isRead: false,
-          createdAt: data.createdAt || new Date().toISOString(),
-          type: data.type || "SYSTEM",
-        },
-        ...prev,
-      ]);
-      setUnreadCount((c) => c + 1);
-
+    const handleNewNotification = (data: { title: string; message: string }) => {
       // Show toast
-      toast.custom((t: any) => (
+      toast.custom((t) => (
         <div
           className={`${
             t.visible ? "animate-enter" : "animate-leave"
@@ -89,43 +64,6 @@ export default function NotificationBell() {
     document.addEventListener("mousedown", handler);
     return () => document.removeEventListener("mousedown", handler);
   }, []);
-
-  const fetchNotifications = async () => {
-    try {
-      const res = await fetch("/api/notifications");
-      if (res.ok) {
-        const data = await res.json();
-        setNotifications(data.notifications);
-        setUnreadCount(data.unreadCount);
-      }
-    } catch (error) {
-      console.error("Failed to fetch notifications", error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const markAsRead = async (id: string) => {
-    if (id !== "all") {
-      setNotifications((prev) =>
-        prev.map((n) => (n._id === id ? { ...n, isRead: true } : n))
-      );
-      setUnreadCount((c) => Math.max(0, c - 1));
-    } else {
-      setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
-      setUnreadCount(0);
-    }
-
-    try {
-      await fetch("/api/notifications", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ notificationId: id }),
-      });
-    } catch (error) {
-      console.error("Failed to mark notification as read", error);
-    }
-  };
 
   const timeAgo = (dateStr: string) => {
     const date = new Date(dateStr);
@@ -177,15 +115,16 @@ export default function NotificationBell() {
             </div>
 
             <div className="max-h-[400px] overflow-y-auto">
+              {message && <button onClick={retry} className="p-3 text-sm underline">{message} Refresh</button>}
               {loading ? (
                 <div className="p-8 text-center text-sm text-gray-400">Loading...</div>
-              ) : notifications.length === 0 ? (
+              ) : message && !notifications.length ? null : notifications.length === 0 ? (
                 <div className="flex flex-col items-center justify-center p-12 text-center text-gray-400">
                   <div className="rounded-full bg-white/5 p-4 mb-3">
                     <Bell size={24} className="opacity-50" />
                   </div>
                   <p className="text-sm font-medium">No notifications yet</p>
-                  <p className="text-xs mt-1 opacity-60">We'll let you know when something comes up.</p>
+                  <p className="text-xs mt-1 opacity-60">We’ll let you know when something comes up.</p>
                 </div>
               ) : (
                 <div className="divide-y divide-white/5">
@@ -219,13 +158,13 @@ export default function NotificationBell() {
               )}
             </div>
             <div className="border-t border-white/10 p-3 bg-black/40 text-center">
-              <a
-                href="/user/notifications"
+              <Link
+                href="/notifications"
                 className="text-[11px] font-bold uppercase tracking-widest text-zinc-500 hover:text-white transition-colors"
                 onClick={() => setOpen(false)}
               >
                 View all notifications →
-              </a>
+              </Link>
             </div>
           </motion.div>
         )}

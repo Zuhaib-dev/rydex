@@ -4,7 +4,7 @@ import connectDb from "@/lib/db";
 import PartnerBank from "@/models/partnerBank.model";
 import PartnerDocs from "@/models/partnerDocs.model";
 import User from "@/models/user.model";
-import { emitToSocketServer } from "@/lib/socketServer";
+import { partnerNotification } from "@/lib/partnerNotification";
 
 import { NextRequest, NextResponse } from "next/server";
 
@@ -65,14 +65,12 @@ export async function GET(
     await notifyAdminDashboard({ scope: "dashboard", reason: "partner-approved" });
 
     // Push notification — tell the partner their docs passed and what's next
-    await emitToSocketServer({
+    await partnerNotification({
       userId: String(partner._id),
-      event: "new-notification",
       data: {
         title: "docs approved",
         message: "your documents checked out. next step is a quick video verification — wrap that up and you're almost live.",
         type: "PARTNER_DOCS_APPROVED",
-        url: "/partner/video-kyc",
       },
     }).catch((err) => console.warn("[push] Partner docs approval push failed:", err));
 
@@ -80,7 +78,7 @@ export async function GET(
       { message: "Partner Approved Successfully" },
       { status: 200 },
     );
-  } catch (error: any) {
+  } catch (error) {
     console.error("Partner approval error:", error);
     return NextResponse.json(
       { message: "An internal server error occurred." },

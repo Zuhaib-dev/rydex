@@ -16,7 +16,11 @@ export async function POST(req: Request) {
 
     const { target, email, title, message, type = "ADMIN_BROADCAST" } = await req.json();
 
-    if (!title || !message) {
+    if (!["specific", "users", "partners", "all"].includes(target) ||
+        (target === "specific" && (typeof email !== "string" || !email.trim()))) {
+      return NextResponse.json({ error: "Choose a valid audience" }, { status: 400 });
+    }
+    if (typeof title !== "string" || !title.trim() || typeof message !== "string" || !message.trim()) {
       return NextResponse.json(
         { error: "Title and message are required" },
         { status: 400 }
@@ -25,7 +29,7 @@ export async function POST(req: Request) {
 
     await dbConnect();
 
-    let recipients: any[] = [];
+    let recipients: { _id: unknown }[] = [];
 
     if (target === "specific") {
       if (!email) {
@@ -64,7 +68,7 @@ export async function POST(req: Request) {
     // The socketServer /emit endpoint automatically fires FCM for "new-notification" events.
     await Promise.allSettled(
       insertedNotifications.map((n) => emitToSocketServer({
-        userId: n.recipientId.toString(),
+        userId: String(n.recipientId),
         event: "new-notification",
         data: {
           _id: n._id.toString(),
@@ -73,7 +77,7 @@ export async function POST(req: Request) {
           type: n.type,
           createdAt: n.createdAt.toISOString(),
           // Deep-link: tapping the push opens the notifications page
-          url: "/user/notifications",
+          url: "/notifications",
         },
       })),
     );
