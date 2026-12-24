@@ -3,6 +3,8 @@ import mongoose, { Types } from "mongoose";
 import { MongoMemoryReplSet } from "mongodb-memory-server";
 import { beforeAll, afterAll, expect, it, vi } from "vitest";
 import Booking from "@/models/booking.model";
+import { GET as statement } from "@/app/api/wallet/balance/route";
+import { NextRequest } from "next/server";
 import Wallet from "@/models/wallet.model";
 import { confirmRide } from "./ridePayment";
 import { POST as cancel } from "@/app/api/booking/[id]/cancel/route";
@@ -43,6 +45,10 @@ it("guards ownership, rolls back insufficient funds and debits and refunds once"
   const account = await Wallet.findOne({ userId: user });
   expect(account.balance).toBe(200);
   expect(account.transactions).toHaveLength(2);
+  const csv = await statement(new NextRequest("http://localhost/api/wallet/balance?format=csv"));
+  const rows = await csv.text();
+  expect(rows).toContain("debit,60.00");
+  expect(rows).toContain("credit,60.00");
 });
 
 it("denies expired payments and unowned passes", async () => {

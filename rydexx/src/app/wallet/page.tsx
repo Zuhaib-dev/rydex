@@ -5,51 +5,64 @@ import { motion } from "framer-motion";
 import {
   Wallet,
   IndianRupee,
-  Plus,
   ArrowDownLeft,
   ArrowUpRight,
   Loader2,
-  Clock,
-  CheckCircle2,
   AlertCircle
 } from "lucide-react";
-import { useRouter } from "next/navigation";
+type Transaction = {amount:number; type:"credit"|"debit"; reason:string; createdAt:string; bookingId?:string};
+type Payment = {razorpay_order_id:string;razorpay_payment_id:string;razorpay_signature:string};
+type Checkout = Window & {Razorpay?:new (options:object)=>{
+  on(event:string,handler:(response:{error:{description:string}})=>void):void;
+  open():void;
+}};
 import Nav from "@/components/landing/sections/Nav";
 import Foot from "@/components/landing/sections/Foot";
 import { PageHead, Panel } from "@/components/partner/shared";
 
 export default function WalletPage() {
-  const router = useRouter();
+  const [filter,setFilter]=useState("all");
+  const [failed,setFailed]=useState(false);
   const [balance, setBalance] = useState<number>(0);
-  const [transactions, setTransactions] = useState<any[]>([]);
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [loading, setLoading] = useState(true);
   
   const [topupAmount, setTopupAmount] = useState<string>("");
   const [isProcessing, setIsProcessing] = useState(false);
 
-  useEffect(() => {
-    fetchWalletData();
-  }, []);
-
   const fetchWalletData = async () => {
     try {
       const res = await fetch("/api/wallet/balance");
       const data = await res.json();
+      if (!res.ok || !data.success) throw new Error("Wallet unavailable");
+      setFailed(false);
       if (data.success) {
         setBalance(data.balance);
         setTransactions(data.transactions || []);
       }
     } catch (error) {
-      console.error("Failed to fetch wallet data", error);
+      setFailed(true);
+      console.warn("Wallet refresh failed",error);
     } finally {
       setLoading(false);
     }
   };
 
+  useEffect(() => {
+    void fetchWalletData();
+    const refresh = () => {if (!document.hidden) void fetchWalletData();};
+    window.addEventListener("focus",refresh);
+    document.addEventListener("visibilitychange",refresh);
+    return () => {
+      window.removeEventListener("focus",refresh);
+      document.removeEventListener("visibilitychange",refresh);
+    };
+  }, []);
+
   function loadRazorpayScript() {
     return new Promise((resolve) => {
       if (typeof window === "undefined") return resolve(false);
-      if ((window as any).Razorpay) return resolve(true);
+      if ((window as Checkout).Razorpay) return resolve(true);
 
       const script = document.createElement("script");
       script.src = "https://checkout.razorpay.com/v1/checkout.js";
@@ -91,7 +104,8 @@ export default function WalletPage() {
         name: "RYDEX",
         description: "Wallet Top-up",
         order_id: orderData.orderId,
-        handler: async function (response: any) {
+        modal:{ondismiss:()=>setIsProcessing(false)},
+        handler: async function (response: Payment) {
           try {
             const verifyRes = await fetch("/api/wallet/topup/verify", {
               method: "POST",
@@ -109,29 +123,32 @@ export default function WalletPage() {
               setTopupAmount("");
               await fetchWalletData(); // Refresh UI
             } else {
-              alert(verifyData.error || "Payment verification failed");
+              alert(verifyData.error || "Verification pending. Check your wallet before paying again.");
             }
           } catch (err) {
             console.error(err);
-            alert("Verification failed");
-          }
+            alert("Payment confirmation delayed. Check your wallet before paying again.");
+          } finally {setIsProcessing(false);}
         },
       };
 
-      const paymentObject = new (window as any).Razorpay(options);
-      paymentObject.on("payment.failed", function (response: any) {
+      const Gateway = (window as Checkout).Razorpay;
+      if(!Gateway)throw new Error("Payment service unavailable");
+      const paymentObject = new Gateway(options);
+      paymentObject.on("payment.failed", function (response) {
         alert("Payment Failed. Reason: " + response.error.description);
       });
       paymentObject.open();
 
-    } catch (err: any) {
-      console.error(err);
-      alert(err.message || "Something went wrong");
-    } finally {
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Could not start payment");
       setIsProcessing(false);
     }
   };
 
+  const visible=transactions.filter(tx=>filter==="all" || tx.type===filter ||
+    (filter==="refund" && tx.type==="credit" && /refund/i.test(tx.reason)));
+  if(failed)return <main className="p-10"><button onClick={fetchWalletData}>Wallet unavailable · Retry</button></main>;
   if (loading) {
     return (
       <div className="min-h-[50vh] flex items-center justify-center">
@@ -209,7 +226,14 @@ export default function WalletPage() {
           {/* Right Column: Transaction History */}
           <div className="lg:col-span-2">
             <Panel code="HST / 02" title="Transaction Log">
-              {transactions.length === 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm">
+                <select className="min-h-11 rounded-lg border px-3" aria-label="Filter transactions" value={filter} onChange={e=>setFilter(e.target.value)}>
+                  <option value="all">All transactions</option><option value="credit">Credits</option>
+                  <option value="debit">Debits</option><option value="refund">Refunds</option>
+                </select>
+                <a href="/api/wallet/balance?format=csv" download className="font-semibold underline">Download full statement</a>
+              </div>
+              {visible.length === 0 ? (
                 <div className="py-20 flex flex-col items-center justify-center text-center">
                   <div className="w-12 h-12 bg-secondary/10 border border-border flex items-center justify-center mb-4">
                     <AlertCircle size={20} className="text-muted-foreground" />
@@ -219,7 +243,7 @@ export default function WalletPage() {
                 </div>
               ) : (
                 <div className="divide-y divide-border">
-                  {transactions.slice().reverse().map((tx, idx) => {
+                  {visible.slice().reverse().map((tx, idx) => {
                     const isCredit = tx.type === "credit";
                     return (
                       <div key={idx} className="flex items-center justify-between p-4 bg-background hover:bg-secondary/10 transition-colors">
@@ -236,7 +260,7 @@ export default function WalletPage() {
                         </div>
                         <div className="text-right pl-4">
                           <p className={`font-mono text-sm tracking-wider font-bold ${isCredit ? 'text-signal' : 'text-foreground'}`}>
-                            {isCredit ? '+' : '-'}₹{tx.amount}
+                            {isCredit ? '+' : '-'}₹{tx.amount.toFixed(2)}
                           </p>
                         </div>
                       </div>

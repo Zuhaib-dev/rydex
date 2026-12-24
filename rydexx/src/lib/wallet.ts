@@ -4,11 +4,9 @@ import Wallet from "@/models/wallet.model";
 
 export async function getOrCreateWallet(userId: string | mongoose.Types.ObjectId) {
   await connectDb();
-  let wallet = await Wallet.findOne({ userId });
-  if (!wallet) {
-    wallet = await Wallet.create({ userId, balance: 0, transactions: [] });
-  }
-  return wallet;
+  await Wallet.init();
+  return Wallet.findOneAndUpdate({userId}, {$setOnInsert:{userId,balance:0,transactions:[]}},
+    {upsert:true,returnDocument:"after",timestamps:false});
 }
 
 export async function creditWallet(
