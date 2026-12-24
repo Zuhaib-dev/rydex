@@ -30,6 +30,7 @@ const nextConfig: NextConfig = {
 export default withPWA({
   dest: "public",
   cacheStartUrl: false,
+  dynamicStartUrl: false,
   cacheOnFrontEndNav: false,
   aggressiveFrontEndNavCaching: false,
   reloadOnOnline: false,
