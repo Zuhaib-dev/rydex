@@ -60,6 +60,7 @@ function RideConversation({
   const seen = useRef(new Set<string>());
   const notify = useEffectEvent((message: Message) => onNewMessage?.(message));
   const localSequence = useRef(0);
+  const chatRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const containerRef   = useRef<HTMLDivElement>(null);
 
@@ -155,7 +156,7 @@ function RideConversation({
   useEffect(() => {
     if (!chatOpen) return;
     const timer = setTimeout(() => {
-      messagesEndRef.current?.scrollIntoView({ block: "nearest", behavior: "instant" });
+      chatRef.current?.scrollIntoView({ block: "end", behavior: "instant" });
     }, 320);
     return () => clearTimeout(timer);
   }, [chatOpen]);
@@ -260,7 +261,7 @@ function RideConversation({
   const myInitial    = (currentRole === "user" ? userName : driverName).charAt(0).toUpperCase();
 
   return (
-    <div className="flex flex-col h-full min-h-0 bg-white rounded-2xl overflow-hidden border border-zinc-100">
+    <div ref={chatRef} className="flex flex-col h-full min-h-0 bg-white rounded-2xl overflow-hidden border border-zinc-100">
 
       {/* ── HEADER ── */}
       <div className="shrink-0 flex items-center gap-3 px-4 py-3 bg-white border-b border-zinc-100">
