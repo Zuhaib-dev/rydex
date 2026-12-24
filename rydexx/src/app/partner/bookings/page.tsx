@@ -44,10 +44,15 @@ export default function Bookings() {
 
   return (
     <div className="space-y-6">
-      <PageHead code="BKG / 02" title="My Bookings" subtitle={`Ledger of dispatched trips · ${data?.pagination?.total || 0} total tickets`} />
+      <PageHead code="BKG / 02" title="My Bookings" subtitle={`${data?.pagination?.total || 0} trips`} />
       <TripFilter value={group} change={value => { setGroup(value); setPage(1); }} />
         {error && <button onClick={() => mutate()} className="min-h-11 text-sm underline">Could not load trips · Retry</button>}
-        <Panel code="LOG / 02" title="Booking Ledger">
+        <Panel code="LOG / 02" title="Trip history">
+          {data && !error && bookings.length === 0 && (
+            <p role="status" className="p-6 text-center text-sm text-muted-foreground">
+              {group === "all" ? "No bookings yet." : "No trips match this filter."}
+            </p>
+          )}
         <div className="hidden md:block">
           <div className="hairline-b grid grid-cols-[100px_1fr_2fr_80px_100px_120px] gap-3 px-2 py-2 mono text-[9px] tracking-[0.22em] uppercase text-muted-foreground">
             <span>ID</span><span>Date</span><span>Route</span><span>Km</span><span>Fare</span><span>Status</span>
@@ -59,11 +64,6 @@ export default function Bookings() {
             </div>
           )}
           
-          {!isLoading && !error && bookings.length === 0 && (
-            <div className="p-8 text-center mono text-[11px] tracking-[0.22em] uppercase text-muted-foreground">
-              No bookings found on record.
-            </div>
-          )}
           
           {bookings.map((r: Trip, i: number) => (
             <motion.div

@@ -1,7 +1,7 @@
 export default function TripFilter({ value, change }: { value: string; change: (group: string) => void }) {
   return <label className="flex items-center gap-3 text-sm font-semibold">
     Show
-    <select className="min-h-11 rounded-lg border bg-background px-3" value={value} onChange={e => change(e.target.value)}>
+    <select className="min-h-11 min-w-0 rounded-lg border bg-background px-3" value={value} onChange={e => change(e.target.value)}>
       <option value="all">All trips</option>
       <option value="active">Active &amp; scheduled</option>
       <option value="completed">Completed</option>
