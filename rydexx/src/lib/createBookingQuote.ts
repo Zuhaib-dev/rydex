@@ -5,6 +5,7 @@ import BookingQuote from "@/models/bookingQuote.model";
 import Coupon from "@/models/coupon.model";
 import { fetchDrivingRoute } from "@/lib/mapboxRouting";
 import { getRedisClient } from "@/lib/redis";
+import { fitsVehicle } from "@/lib/rideOptions";
 import { calculateTripFare } from "@/lib/fare";
 import {
   PRICING_VERSION,
@@ -55,7 +56,7 @@ export async function createLockedBookingQuote(input: CreateQuoteInput) {
       if (cached) return JSON.parse(cached);
     } catch {}
     
-    const v = await Vehicle.findById(id).select("baseFare perKmRate type status isActive owner").lean();
+    const v = await Vehicle.findById(id).select("baseFare perKmRate type status isActive owner seatingCapacity").lean();
     if (v) {
       try {
         const redis = getRedisClient();
@@ -80,6 +81,10 @@ export async function createLockedBookingQuote(input: CreateQuoteInput) {
 
   if (!vehicle || vehicle.status !== "approved" || !vehicle.isActive) {
     return { success: false as const, message: "Vehicle not available" };
+  }
+
+  if (!fitsVehicle(vehicle.type, input.passengers, vehicle.seatingCapacity)) {
+    return {success:false as const, message:"Choose a vehicle with enough seats."};
   }
 
   const tripDistanceKm = route

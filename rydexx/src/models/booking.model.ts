@@ -82,6 +82,7 @@ partnerAmount: number
 
   dropOtpExpires: Date
   attemptedDrivers: Types.ObjectId[];
+  timedOutDrivers?: Types.ObjectId[];
   vehicleType: string;
   driverAssignedAt: Date;
   matchRadiusMeters?: number;
@@ -198,6 +199,7 @@ dropOtpExpires: {
       type: String, 
       trim: true,
     },
+    timedOutDrivers: { type: [Schema.Types.ObjectId], select: false, default: undefined },
     attemptedDrivers: {
       type: [Schema.Types.ObjectId],
       ref: "User",
@@ -251,6 +253,7 @@ for (const field of ["user", "driver"]) {
     partialFilterExpression: { [field]: { $type: "objectId" }, status: { $in: activeRideStatuses } },
   });
 }
+BookingSchema.index({ timedOutDrivers: 1, updatedAt: -1 }, {partialFilterExpression:{timedOutDrivers:{$exists:true}}});
 BookingSchema.index({ status: 1, scheduledAt: 1 });
 BookingSchema.index({ status: 1, driverAssignedAt: 1 });
 BookingSchema.index({ user: 1, status: 1, createdAt: -1 });

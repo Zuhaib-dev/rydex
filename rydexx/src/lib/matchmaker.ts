@@ -2,6 +2,7 @@ import connectDb from "./db";
 import Booking from "@/models/booking.model";
 import mongoose from "mongoose";
 import {
+  MATCH_ACCEPT_TIMEOUT_MS,
   getRadiusTier,
   nextRadiusTierIndex,
   radiusKm,
@@ -38,6 +39,8 @@ export async function cascadeBooking(bookingId: string, currentDriverId: string)
         }
 
         const oldDriverId = String(booking.driver);
+        const missed = booking.driverAssignedAt &&
+          Date.now() - booking.driverAssignedAt.getTime() >= MATCH_ACCEPT_TIMEOUT_MS;
 
         // Release old driver's lock
         await tracer.startActiveSpan("redis.releaseDriverLock", async (lockSpan) => {
@@ -79,7 +82,7 @@ export async function cascadeBooking(bookingId: string, currentDriverId: string)
             try {
               return await findClosestEligiblePartner({
                 pickupCoordinates,
-                vehicleType: booking.vehicleType,
+                vehicleType: booking.vehicleType, passengers: booking.passengers,
                 excludePartnerIds: excludeIds,
                 radiusMeters,
               });
@@ -119,7 +122,7 @@ export async function cascadeBooking(bookingId: string, currentDriverId: string)
               try {
                 return await findClosestEligiblePartner({
                   pickupCoordinates,
-                  vehicleType: booking.vehicleType,
+                  vehicleType: booking.vehicleType, passengers: booking.passengers,
                   excludePartnerIds: excludeIds,
                   radiusMeters,
                 });
@@ -140,7 +143,7 @@ export async function cascadeBooking(bookingId: string, currentDriverId: string)
               driver: match.partnerId, vehicle: match.vehicleId,
               driverMobileNumber: match.mobileNumber, driverAssignedAt: new Date(),
               matchRadiusMeters: radiusMeters, matchRadiusTierIndex: tierIndex,
-            }, $addToSet: { attemptedDrivers: { $each: [oldDriverId, match.partnerId] } } },
+            }, $addToSet: { ...(missed ? {timedOutDrivers:oldDriverId} : {}), attemptedDrivers: { $each: [oldDriverId, match.partnerId] } } },
             { returnDocument: "after" },
           );
           if (!assigned) return { success: false, message: "Offer already processed" };
@@ -179,7 +182,7 @@ export async function cascadeBooking(bookingId: string, currentDriverId: string)
         // No drivers found anywhere
         const rejected = await Booking.findOneAndUpdate(
           { _id: bookingId, driver: oldDriverId, status: "requested" },
-          { status: "rejected" }, { returnDocument: "after" },
+          { $set:{ status: "rejected" }, ...(missed ? {$addToSet:{timedOutDrivers:oldDriverId}} : {}) }, { returnDocument: "after" },
         );
         if (!rejected) return { success: false, message: "Offer already processed" };
 

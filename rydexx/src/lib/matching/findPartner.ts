@@ -1,3 +1,5 @@
+import { fitsVehicle } from "../rideOptions";
+import { fetchDrivingRoute } from "../mapboxRouting";
 import mongoose from "mongoose";
 import User from "@/models/user.model";
 import Vehicle from "@/models/vehicle.model";
@@ -46,6 +48,7 @@ export type MatchedPartner = {
 type FindOptions = {
   pickupCoordinates: LngLat;
   vehicleType: string;
+  passengers?: number;
   excludePartnerIds?: string[];
   radiusMeters: number;
   /** When true, walks all radius tiers until a match or exhaustion */
@@ -77,7 +80,7 @@ async function fetchVehiclesForPartners(
   return Vehicle.find({
     _id: { $in: activeVehicleIds }, owner: { $in: partnerIds },
     status: "approved", isActive: true, type: vehicleType,
-  }).select("_id owner type").lean();
+  }).select("_id owner type seatingCapacity").lean();
 }
 
 // Use the same persisted fixes as the tower. An empty or incomplete Redis
@@ -108,23 +111,14 @@ export async function findClosestEligiblePartner(
 
   if (!partners.length) return null;
 
-  // Fair-share priority scoring:
-  //   score = distanceKm - (idleHours * 0.15) - (rating * 0.5) - (premium ? 5.0 : 0)
-  //   Lower score = higher priority (closer + idler + higher-rated + premium wins)
-  const nowMs = Date.now();
   const scored = partners.flatMap(partner => {
     const coords = partner.location?.coordinates as LngLat | undefined;
     if (coords?.length !== 2 || !coords.every(Number.isFinite)) return [];
     const distanceKm = straightLineMeters(pickupCoordinates, coords) / 1000;
-    const idleHours = (nowMs - new Date(partner.updatedAt as Date).getTime()) / 3_600_000;
-    const rating = partner.ratingAverage ?? 0;
-    // Premium partners get a massive priority boost equivalent to being 5km closer!
-    const premiumBoost = partner.isPremiumPartner ? 5.0 : 0;
-    const score = distanceKm - (idleHours * 0.15) - (rating * 0.5) - premiumBoost;
-    return [{ partner, score, coords, straightMeters: distanceKm * 1000 }];
+    return [{ partner, coords, straightMeters: distanceKm * 1000 }];
   });
 
-  scored.sort((a, b) => a.score - b.score);
+  scored.sort((a, b) => a.straightMeters - b.straightMeters);
   const sortedPartners = scored.map((s) => s.partner);
 
   // Check busy partners and fetch vehicles in parallel.
@@ -143,24 +137,62 @@ export async function findClosestEligiblePartner(
     vehicleByOwner.set(String(v.owner), v);
   }
 
-  // Keep preview and dispatch eligibility identical.
+  const eligible = scored.filter(({partner}) => {
+    const id = String(partner._id);
+    const vehicle = vehicleByOwner.get(id);
+    return !busyIds.has(id) && vehicle && String(vehicle._id) === String(partner.activeVehicleId)
+      && fitsVehicle(vehicleType, options.passengers, vehicle.seatingCapacity);
+  });
+  // Only route actual offers, never map refreshes. Compare at most three
+  // candidates under one deadline and fall back to the same estimates for all.
+  const shortlist = eligible.slice(0,3);
+  const routes = new Map<string,{minutes:number; meters:number}>();
+  if (!options.skipLock && shortlist.length > 1) {
+    const signal = AbortSignal.timeout(1600);
+    const ids = shortlist.map(c => c.partner._id);
+    const [directions, recent, completed] = await Promise.all([
+      Promise.all(shortlist.map(({coords}) => fetchDrivingRoute(
+        [[coords[1],coords[0]], [pickupCoordinates[1],pickupCoordinates[0]]],
+        {signal,vehicleType},
+      ))),
+      Booking.find({timedOutDrivers:{$in:ids},updatedAt:{$gte:new Date(Date.now()-3600000)}})
+        .select("+timedOutDrivers _id").lean(),
+      Booking.aggregate<{_id: mongoose.Types.ObjectId; last:Date}>([
+        {$match:{driver:{$in:ids},status:"completed",completedAt:{$gte:new Date(Date.now()-86400000)}}},
+        {$group:{_id:"$driver",last:{$max:"$completedAt"}}},
+      ]),
+    ]);
+    const lastTrip = new Map(completed.map(row => [String(row._id),row.last.getTime()]));
+    const useRoadTimes = directions.every(r => r && r.durationMinutes > 0 && r.distanceMeters > 0);
+    const ranked = shortlist.map((candidate,i) => {
+      const id = String(candidate.partner._id);
+      const missed = recent.filter(b => b.timedOutDrivers?.some((d:unknown) => String(d) === id)).length;
+      const road = useRoadTimes ? directions[i] : null;
+      const meters = road?.distanceMeters ?? estimateRoadDistanceMeters(pickupCoordinates,candidate.coords);
+      const minutes = road?.durationMinutes ?? estimatePickupEtaMinutes(meters,vehicleType);
+      routes.set(id,{minutes, meters});
+      return {candidate, last:lastTrip.get(id) ?? 0, score:Math.ceil(minutes) + (missed >= 2 ? 1 : 0)};
+    });
+    ranked.sort((a,b) => a.score-b.score || a.last-b.last);
+    eligible.splice(0,shortlist.length,...ranked.map(entry => entry.candidate));
+  }
+
   let first: MatchedPartner | null = null;
-  for (const {partner, coords, straightMeters} of scored) {
+  for (const {partner, coords, straightMeters} of eligible) {
     const pid = String(partner._id);
-    if (busyIds.has(pid)) continue;
-
-    const vehicle = vehicleByOwner.get(pid);
-    if (!vehicle || String(vehicle._id) !== String(partner.activeVehicleId)) continue;
-
+    const vehicle = vehicleByOwner.get(pid)!;
     if (options.skipLock && options.collectPreview) {
       options.collectPreview(coords);
       if (first) continue;
     }
 
-    const roadMeters = estimateRoadDistanceMeters(pickupCoordinates, coords);
+    const roadMeters = routes.get(pid)?.meters ?? estimateRoadDistanceMeters(pickupCoordinates, coords);
 
     // An occupied lock still excludes this driver. Only failures use the database fallback.
     if (!options.skipLock) {
+      if (!await User.exists({_id:partner._id,role:"partner",partnerStatus:"approved",
+        isPartnerBlocked:{$ne:true}, isOnline:true, isPartnerAvailable:{$ne:false},
+        activeVehicleId:vehicle._id, lastLocationAt:{$gte:new Date(Date.now()-MATCH_LOCATION_MAX_AGE_MS)}})) continue;
       try {
         const redis = getRedisClient();
         const lockKey = `lock:driver:${pid}`;
@@ -182,7 +214,7 @@ export async function findClosestEligiblePartner(
       ratingAverage: partner.ratingAverage,
       distanceMeters: straightMeters,
       roadDistanceMeters: roadMeters,
-      etaMinutes: estimatePickupEtaMinutes(roadMeters, vehicleType),
+      etaMinutes: Math.ceil(routes.get(pid)?.minutes ?? estimatePickupEtaMinutes(roadMeters, vehicleType)),
       vehicleType,
     };
     if (!options.skipLock || !options.collectPreview) return first;

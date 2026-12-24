@@ -110,7 +110,7 @@ function TripEditor() {
   // Scheduling Toggles
   const [scheduleMode, setScheduleMode] = useState<"now" | "later">(localTime ? "later" : "now");
   const {areas} = useNearbyVehicles(pickupLat ?? 0, pickupLng ?? 0, vehicle,
-    pickupLat != null && pickupLng != null && scheduleMode === "now");
+    pickupLat != null && pickupLng != null && scheduleMode === "now", passengerCount);
   const [scheduleDate, setScheduleDate] = useState(localTime.slice(0,10));
   const [scheduleTime, setScheduleTime] = useState(localTime.slice(11,16));
 

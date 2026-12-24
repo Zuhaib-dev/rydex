@@ -80,7 +80,7 @@ async function createBooking(req: Request) {
 
   const matchedPartner = isScheduled ? null : await findPartnerWithRadiusExpansion({
     pickupCoordinates: snapshot.pickupLocation.coordinates as LngLat,
-    vehicleType: snapshot.vehicleType, excludePartnerIds: [user],
+    vehicleType: snapshot.vehicleType, passengers: snapshot.passengers, excludePartnerIds: [user],
   });
   if (!isScheduled && !matchedPartner) {
     const retry = await Booking.findOne({ user, quoteId }).lean();

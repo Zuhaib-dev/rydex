@@ -46,7 +46,7 @@ export async function POST(req: NextRequest) {
     const points: LngLat[] = [];
     stage = "search";
     const result = await findPartnerWithRadiusExpansion({
-      pickupCoordinates, vehicleType: resolvedType, skipLock: true,
+      pickupCoordinates, vehicleType: resolvedType, passengers: validation.data.passengers, skipLock: true,
       collectPreview: coords => points.push(coords),
     });
     if (!result) {

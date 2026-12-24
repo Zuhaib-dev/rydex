@@ -61,7 +61,7 @@ export async function POST(req: NextRequest) {
       // Match driver
       const matchedPartner = await findPartnerWithRadiusExpansion({
         pickupCoordinates,
-        vehicleType: booking.vehicleType,
+        vehicleType: booking.vehicleType, passengers: booking.passengers,
         excludePartnerIds: [String(booking.user)],
       });
 

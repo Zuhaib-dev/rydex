@@ -28,5 +28,6 @@ export function bookingView(data: Record<string, unknown>, rider: boolean) {
     delete view.vehicle;
   }
   delete view.attemptedDrivers;
+  delete view.timedOutDrivers;
   return view;
 }

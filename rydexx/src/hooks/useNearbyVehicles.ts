@@ -14,8 +14,8 @@ type Availability<T> = {
   error?: string;
 };
 
-export function useNearbyVehicles<T>(latitude: number, longitude: number, vehicleType: string, enabled: boolean) {
-  const key = JSON.stringify({ latitude, longitude, vehicleType });
+export function useNearbyVehicles<T>(latitude: number, longitude: number, vehicleType: string, enabled: boolean, passengers = 1) {
+  const key = JSON.stringify({ latitude, longitude, vehicleType, passengers });
   const [result, setResult] = useState<Availability<T>>();
   const [refreshing, setRefreshing] = useState(false);
 

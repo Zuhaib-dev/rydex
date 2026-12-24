@@ -111,7 +111,7 @@ function SearchContent() {
   const hasRouteCoordinates = hasPickupCoordinates && Number.isFinite(dropLat) && Number.isFinite(dropLng) && dropLat !== 0;
 
   const { areas, vehicles, nearbyCount, searchRadiusKm, availabilityError, loading, refreshingAvailability } =
-    useNearbyVehicles<NearbyVehicle>(pickupLat, pickupLng, selectedType, hasPickupCoordinates);
+    useNearbyVehicles<NearbyVehicle>(pickupLat, pickupLng, selectedType, hasPickupCoordinates, passengers);
 
   const handleApplyCoupon = async () => {
     if (!couponCode.trim()) return;
