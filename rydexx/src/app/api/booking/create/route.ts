@@ -17,13 +17,29 @@ import { getRedisClient } from "@/lib/redis";
 import { bookingCreateSchema } from "@/lib/validations/booking";
 
 export async function POST(req: Request) {
+  try {
+    return await createBooking(req);
+  } catch (error) {
+    const ref = crypto.randomUUID().slice(0, 8);
+    console.error("Booking creation failed", {
+      ref,
+      name: error instanceof Error ? error.name : "Unknown",
+      code: error instanceof Error && "code" in error && typeof error.code === "number" ? error.code : undefined,
+    });
+    return NextResponse.json({
+      message: "Couldn’t confirm your request. Check your bookings before retrying. Reference " + ref,
+    }, { status: 503 });
+  }
+}
+
+async function createBooking(req: Request) {
   await connectDb();
 
   const session = await auth();
   if (!session?.user?.id)
     return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
 
-  const body = await req.json();
+  const body = await req.json().catch(() => null);
   const validation = bookingCreateSchema.safeParse(body);
   if (!validation.success) {
     const errorMsg = validation.error.issues[0]?.message || "Validation failed";
@@ -103,15 +119,16 @@ export async function POST(req: Request) {
     throw error;
   }
 
-  if (matchedPartner) {
-    await dispatchBookingToPartner(booking, matchedPartner.match, matchedPartner.radiusMeters);
-  }
-  try {
-    await getRedisClient().del(`quote:${quoteId}`);
-  } catch {
-    // The durable unique quote index also protects Redis retries.
-  }
-  if (rawMobile) await User.updateOne({ _id: user }, { mobileNumber });
-  await notifyAdminDashboard({ scope: "all", reason: "booking-created" });
+  // The reservation is durable. The driver's pending requests and the rider's
+  // status refresh can recover missed notifications without a second checkout.
+  const results = await Promise.allSettled([
+    matchedPartner
+      ? dispatchBookingToPartner(booking, matchedPartner.match, matchedPartner.radiusMeters)
+      : notifyAdminDashboard({ scope: "all", reason: "booking-created" }),
+    rawMobile ? User.updateOne({ _id: user }, { mobileNumber }) : undefined,
+    Promise.resolve().then(() => getRedisClient().del(`quote:${quoteId}`)),
+  ]);
+  if (results[0].status === "rejected") console.warn("Saved booking notification failed");
+  if (results[1].status === "rejected") console.warn("Saved booking profile update failed");
   return reply(booking, match?.etaMinutes);
 }

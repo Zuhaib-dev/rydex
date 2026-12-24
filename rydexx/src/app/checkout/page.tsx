@@ -90,8 +90,12 @@ function CheckoutContent() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ quoteId, mobileNumber }),
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await res.json().catch(() => null);
+      if (!data) {
+        alert("Checkout returned an unexpected response (" + res.status + "). Check your bookings before retrying.");
+        return;
+      }
+      if (res.ok && data.success && data.booking?._id) {
         setMatchSearch(mergeMatch({},data.booking));
         setBookingId(data.booking._id);
         setStatus(data.booking.status);
@@ -99,7 +103,7 @@ function CheckoutContent() {
         if (["confirmed", "arriving", "arrived", "started", "completed"].includes(data.booking.status)) router.replace(`/ride/${data.booking._id}`);
       } else alert(data.message || "Booking failed");
     } catch {
-      alert("Something went wrong");
+      alert("Couldn’t confirm your ride. Check your connection and booking history before retrying.");
     } finally {
       setLoading(false);
     }

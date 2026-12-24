@@ -90,6 +90,7 @@ it("books once, accepts, selects cash and completes both OTP legs with private r
     await expect(match()).rejects.toThrow("Driver uniqueness constraint unavailable");
   } finally {indexes.mockRestore();}
   const book = () => create(request({ quoteId: String(quote._id), driverId: String(rider) }));
+  vi.mocked(emitToSocketServer).mockRejectedValueOnce(new Error("Socket delivery unavailable"));
   const [first, second] = await Promise.all([book(), book()]);
   const { booking } = await first.json();
   expect(booking.status).toBe("requested");
