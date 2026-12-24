@@ -5,6 +5,7 @@ import type { LatLng } from "./mapboxRouting";
 export function routeProgress([lat,lng]: LatLng, line: [number,number][], cumulative: number[]) {
   const scale = Math.cos(lat * Math.PI / 180);
   let nearest = Infinity, travelled = 0;
+  let projected: LatLng = [lat,lng];
   for (let i=1;i<line.length;i++) {
     const [x,y] = line[i-1];
     const dx = (line[i][0]-x)*scale, dy = line[i][1]-y;
@@ -15,8 +16,15 @@ export function routeProgress([lat,lng]: LatLng, line: [number,number][], cumula
     const distance = (px-fraction*dx)**2 + (py-fraction*dy)**2;
     if (distance < nearest) {
       nearest = distance;
+      projected = [y + fraction*dy, x + fraction*(line[i][0]-x)];
       travelled = cumulative[i-1] + fraction*(cumulative[i]-cumulative[i-1]);
     }
   }
-  return {travelled, offRouteMeters:Math.sqrt(nearest)*111320};
+  const total = cumulative.at(-1) ?? 0;
+  const offRouteMeters = Math.sqrt(nearest)*111320;
+  return {
+    travelled, offRouteMeters,
+    position: offRouteMeters <= 25 ? projected : [lat,lng] as LatLng,
+    remainingFraction: total > 0 ? Math.max(0, 1-travelled/total) : 1,
+  };
 }

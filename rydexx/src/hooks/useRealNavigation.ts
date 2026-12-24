@@ -37,12 +37,14 @@ export function useRealNavigation(
       return null;
     }
 
-    const {travelled, offRouteMeters} = routeProgress(currentLocation,routeCoords,cumulativeDistances);
-    if (offRouteMeters > 100) return null;
+    const progress = routeProgress(currentLocation,routeCoords,cumulativeDistances);
+    const {travelled, offRouteMeters} = progress;
+    if (offRouteMeters > 80) return {progress, nextTurnStep:null, nextTurnDistance:0};
     const end = cumulativeDistances[cumulativeDistances.length-1];
     const nextTurn = turnSteps.find(step => step.distanceFromStart > travelled + 3)
       ?? {type:"destination" as const, instruction:"Approach destination", distanceFromStart:end};
     return {
+      progress,
       nextTurnStep: nextTurn,
       nextTurnDistance: Math.max(0, nextTurn.distanceFromStart - travelled),
     };
@@ -75,6 +77,7 @@ export function useRealNavigation(
   }, [navigation, speakInstruction]);
 
   return {
+    progress: navigation?.progress,
     nextTurnStep: navigation?.nextTurnStep ?? null as TurnStep | null,
     nextTurnDistance: navigation?.nextTurnDistance ?? 0,
   };

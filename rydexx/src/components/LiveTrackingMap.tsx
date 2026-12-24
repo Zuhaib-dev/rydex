@@ -36,7 +36,7 @@ import {
   Clock,
 } from "lucide-react";
 
-import { getMapProps, OLA_MAPS_API_KEY } from "@/lib/mapConfig";
+import { getMapProps, OLA_MAPS_API_KEY, MAP_PROVIDER } from "@/lib/mapConfig";
 
 export type RideMapPhase = "arriving" | "arrived" | "ongoing" | "completed" | "searching";
 
@@ -223,12 +223,10 @@ export default function LiveRideMap({
   const [exploring, setExploring] = useState(false);
   const [mapLoaded, setMapLoaded] = useState(false);
   const [routePD, setRoutePD] = useState<GeoJSON.Feature | null>(null);
-  const [baselineRoute, setBaselineRoute] = useState<Awaited<ReturnType<typeof fetchDrivingRoute>>>(null);
   const [routeActive, setRouteActive] = useState<GeoJSON.Feature | null>(null);
   const [activeRoutePhase, setActiveRoutePhase] = useState<RideMapPhase | null>(null);
   const [activeRouteSteps, setActiveRouteSteps] = useState<NonNullable<Awaited<ReturnType<typeof fetchDrivingRoute>>>["navigationSteps"]>([]);
-  const [etaPickup, setEtaPickup] = useState(0);
-  const [etaDrop, setEtaDrop] = useState(0);
+  const [leg, setLeg] = useState({km:0, minutes:0});
   const [bearing, setBearing] = useState(0);
   const [showSimControls, setShowSimControls] = useState(false);
 
@@ -280,9 +278,26 @@ export default function LiveRideMap({
   } = useNavigationSimulator(activeLegCoords);
 
   const {
+    progress: liveProgress,
     nextTurnStep: realNextTurnStep,
     nextTurnDistance: realNextTurnDistance,
   } = useRealNavigation(smoothDriver, activeLegCoords, !isDriver || voiceMuted, visibleRouteSteps);
+
+  const offRoute = (liveProgress?.offRouteMeters ?? 0) > 80;
+  const remaining = visibleRouteActive && !offRoute ? liveProgress?.remainingFraction ?? 1 : 0;
+  const minutes = leg.minutes * remaining;
+  const km = leg.km * remaining;
+  useEffect(() => {
+    onStatsRef.current?.({
+      distanceToPickup: status === "arriving" ? km : 0,
+      durationToPickup: status === "arriving" ? minutes : 0,
+      distanceToDrop: status === "ongoing" ? km : 0,
+      durationToDrop: status === "ongoing" ? minutes : 0,
+    });
+  }, [km, minutes, status]);
+  const target = status === "arriving" ? pickupLocation : dropLocation;
+  const nearTarget = driverLocation && (status === "arriving" || status === "ongoing") &&
+    distanceMeters(driverLocation, target) < 75 && (!visibleRouteActive || km < 0.15);
 
   const activeNextTurnStep = isSimActive ? nextTurnStep : realNextTurnStep;
   const activeNextTurnDistance = isSimActive ? nextTurnDistance : realNextTurnDistance;
@@ -296,8 +311,8 @@ export default function LiveRideMap({
 
   // Dynamic values that switch between live GPS updates and simulator updates
   const displayPosition = useMemo(
-    () => (isSimActive && simPosition ? [simPosition[1], simPosition[0]] as LatLng : smoothDriver),
-    [isSimActive, simPosition, smoothDriver],
+    () => (isSimActive && simPosition ? [simPosition[1], simPosition[0]] as LatLng : liveProgress?.position ?? smoothDriver),
+    [isSimActive, simPosition, smoothDriver, liveProgress],
   );
   const displayBearing = (isSimActive && simPosition) ? simBearing : bearing;
   const currentSpeed = isSimActive ? speedKmh : (driverSpeedKmh || 0);
@@ -326,7 +341,7 @@ export default function LiveRideMap({
   }, [simPosition, activeLegCoords]);
   const displayEta = isSimActive
     ? Math.round(etaRemainingSeconds / 60)
-    : status === "arriving" ? etaPickup : status === "ongoing" ? etaDrop : 0;
+    : Math.ceil(minutes);
 
   const boundsPoints = useMemo(() => {
     if (status === "arriving") {
@@ -352,7 +367,6 @@ export default function LiveRideMap({
       vehicleType,
     }).then((r) => {
       if (ac.signal.aborted) return;
-      setBaselineRoute(r);
       setRoutePD(r ? routeToGeoJSON(r.geometry) : null);
     });
     return () => ac.abort();
@@ -374,7 +388,7 @@ export default function LiveRideMap({
         lastRoutePosRef.current &&
         distanceMeters(lastRoutePosRef.current, driver) > 60;
       const elapsed = now - lastRouteFetchRef.current;
-      if (!force && (elapsed < 8000 || (!moved && elapsed < 20000))) {
+      if (!force && elapsed < (offRoute ? 4000 : moved ? 12000 : 30000)) {
         return;
       }
 
@@ -394,26 +408,15 @@ export default function LiveRideMap({
       if (ac.signal.aborted) return;
       if (!activeRoute) {
         setActiveRoutePhase(null);
-        setEtaPickup(0);
-        setEtaDrop(0);
-        onStatsRef.current?.({distanceToPickup:0, durationToPickup:0, distanceToDrop:0, durationToDrop:0});
         return;
       }
 
+      setLeg({km: activeRoute.distanceKm, minutes: activeRoute.durationMinutes});
       setRouteActive(routeToGeoJSON(activeRoute.geometry));
       setActiveRouteSteps(activeRoute.navigationSteps ?? []);
       setActiveRoutePhase(status);
-      if (status === "arriving") setEtaPickup(activeRoute.durationMinutes);
-      else setEtaDrop(activeRoute.durationMinutes);
-
-      onStatsRef.current?.({
-        distanceToPickup: status === "arriving" ? activeRoute.distanceKm : 0,
-        durationToPickup: status === "arriving" ? activeRoute.durationMinutes : 0,
-        distanceToDrop: status === "ongoing" ? activeRoute.distanceKm : baselineRoute?.distanceKm ?? 0,
-        durationToDrop: status === "ongoing" ? activeRoute.durationMinutes : baselineRoute?.durationMinutes ?? 0,
-      });
     },
-    [pickupLocation, dropLocation, status, baselineRoute, vehicleType],
+    [pickupLocation, dropLocation, status, offRoute, vehicleType],
   );
 
   useEffect(() => {
@@ -494,7 +497,7 @@ export default function LiveRideMap({
 
   return (
     <div className="relative h-full w-full bg-[#0c0f14]" style={{ containerType: isDriver ? "size" : undefined }}>
-      {!OLA_MAPS_API_KEY && (
+      {MAP_PROVIDER === "ola" && !OLA_MAPS_API_KEY && (
         <div className="absolute inset-0 z-20 flex items-center justify-center bg-zinc-950 text-sm text-white/50">
           Ola Maps API Key missing
         </div>
@@ -625,6 +628,12 @@ export default function LiveRideMap({
           />
         )}
       </Map>
+
+      {!isSimActive && (offRoute || nearTarget) && (
+        <div role="status" className={`pointer-events-none absolute left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-full bg-zinc-950 px-4 py-2 text-xs font-bold text-white shadow-lg ${isDriver ? "bottom-20 [@container(height<210px)]:hidden" : "bottom-56 lg:bottom-20"}`}>
+          {offRoute ? "Updating route…" : status === "arriving" ? "Near pickup" : "Near destination"}
+        </div>
+      )}
 
       {exploring && followDriver && (
         <button type="button" onClick={() => setExploring(false)}
