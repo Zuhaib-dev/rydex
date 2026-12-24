@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { createLockedBookingQuote } from "@/lib/createBookingQuote";
 import { snapshotToClientPayload } from "@/lib/bookingSnapshot";
-import { isRateLimited } from "@/lib/rateLimit";
+import { bookingRetryAfter } from "@/lib/bookingRateLimit";
 import { checkBookingGeoFence } from "@/lib/geoFence";
 import connectDb from "@/lib/db";
 import User from "@/models/user.model";
@@ -23,12 +23,11 @@ export async function POST(req: Request) {
   }
 
   // Rate Limiting: Max 5 quotes per 1 minute (60 seconds) per user
-  const limitKey = `quote:${session.user.id}`;
-  const limited = await isRateLimited(limitKey, 5, 60);
-  if (limited) {
+  const retry = await bookingRetryAfter("quote", session.user.id);
+  if (retry) {
     return NextResponse.json(
       { message: "Too many quote requests. Please wait a minute." },
-      { status: 429 },
+      { status: 429, headers: { "Retry-After": String(retry) } },
     );
   }
 

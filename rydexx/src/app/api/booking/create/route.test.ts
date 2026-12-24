@@ -24,7 +24,6 @@ const driver = new Types.ObjectId();
 const vehicle = new Types.ObjectId();
 let caller = String(rider);
 vi.mock("@/lib/auth", () => ({ auth: () => ({ user: { id: caller } }) }));
-vi.mock("@/lib/rateLimit", () => ({isRateLimited: async () => false}));
 vi.mock("@/lib/db", () => ({ default: vi.fn() }));
 vi.mock("@/lib/adminEvents", () => ({ notifyAdminDashboard: vi.fn() }));
 vi.mock("@/lib/socketServer", () => ({ emitToSocketServer: vi.fn() }));

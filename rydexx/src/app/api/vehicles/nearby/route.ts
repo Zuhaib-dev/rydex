@@ -10,19 +10,22 @@ import Vehicle from "@/models/vehicle.model";
 
 import type { LngLat } from "@/lib/matching/geo";
 import { auth } from "@/lib/auth";
-import { isRateLimited } from "@/lib/rateLimit";
+import { bookingRetryAfter } from "@/lib/bookingRateLimit";
 import { nearbyVehiclesSchema } from "@/lib/validations/vehicle";
 
 export async function POST(req: NextRequest) {
   try {
     const session = await auth();
     if (!session?.user?.id) return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
-    if (await isRateLimited(`nearby:${session.user.id}`, 120, 60)) {
-      return NextResponse.json({ message: "Too many searches" }, { status: 429 });
-    }
     await connectDb();
+    const retry = await bookingRetryAfter("nearby", session.user.id);
+    if (retry) {
+      return NextResponse.json({ message: "Too many searches" }, {
+        status: 429, headers: { "Retry-After": String(retry) },
+      });
+    }
 
-    const body = await req.json();
+    const body = await req.json().catch(() => null);
     const validation = nearbyVehiclesSchema.safeParse(body);
     if (!validation.success) {
       return NextResponse.json(
