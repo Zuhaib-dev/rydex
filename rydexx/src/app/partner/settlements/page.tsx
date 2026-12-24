@@ -1,48 +1,53 @@
 "use client";
 
-import { PageHead, Panel } from "@/components/partner/shared";
+import {useState} from "react";
+import useSWR from "swr";
+import {useSession} from "next-auth/react";
+import {money,type TripEntry,type summarizeTrips} from "@/lib/settlement";
+import TripStatement from "@/components/TripStatement";
+import {PageHead,Panel} from "@/components/partner/shared";
 
-
-const PAYOUTS = [
-  { id: "ST-9921", date: "22 JUN", gross: 1820, fees: 91, net: 1729, status: "Paid" },
-  { id: "ST-9920", date: "21 JUN", gross: 2240, fees: 112, net: 2128, status: "Paid" },
-  { id: "ST-9919", date: "20 JUN", gross: 980, fees: 49, net: 931, status: "Paid" },
-  { id: "ST-9918", date: "19 JUN", gross: 1610, fees: 80, net: 1530, status: "Paid" },
-];
-
-export default function Settlements() {
-  return (
-    <div className="space-y-6">
-      <PageHead code="STL / 05" title="Settlements" subtitle="Daily Stripe transfers to bank · IFSC verified" />
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <Stat k="MTD Gross" v="₹13,317" />
-        <Stat k="Fees" v="₹666" />
-        <Stat k="Net Paid" v="₹12,651" accent />
+type Statement={rows:TripEntry[];totals:ReturnType<typeof summarizeTrips>;closed:boolean;
+  request?:{status:string;reference?:string;reason?:string;net:number}};
+export default function Settlements(){
+  const today=new Date(Date.now()+19800000).toISOString().slice(0,10);
+  const [day,setDay]=useState(today);
+  const [busy,setBusy]=useState(false);
+  const [notice,setNotice]=useState("");
+  const id=useSession().data?.user.id;
+  const {data,error,mutate}=useSWR<Statement>(id && day ? ["settlements",id,day]:null,async()=>{
+    const res=await fetch("/api/settlements?day="+day,{cache:"no-store"});
+    if(!res.ok)throw new Error();
+    return res.json();
+  },{refreshInterval:30000});
+  const t=data?.totals;
+  async function submit(){
+    setBusy(true);
+    setNotice("");
+    try{
+      const res=await fetch("/api/settlements",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"request",day})});
+      if(!res.ok)setNotice((await res.json()).error);
+      await mutate();
+    }catch{setNotice("Could not confirm. Refresh the day before trying again.");}
+    finally{setBusy(false);}
+  }
+  return <div className="space-y-5">
+    <PageHead code="IST" title="Settlements" subtitle="Daily trip earnings and cash reconciliation"/>
+    <label className="flex flex-wrap items-center gap-3 text-sm font-bold">Statement date
+      <input type="date" disabled={busy} value={day} max={today} onChange={e=>{setDay(e.target.value);setNotice("");}} className="min-h-11 rounded-lg border px-3"/>
+    </label>
+    {error?<button onClick={()=>mutate()}>Statement unavailable · Retry</button>:!data||!t?<p>{day?"Loading trips…":"Select a date"}</p>:<>
+      <div className="rounded-2xl bg-zinc-950 p-5 text-white">
+        <div className="text-sm">{t.net<0?"Cash commission due": "Earnings after cash collected"}</div>
+        <p className="my-2 text-3xl font-bold">{money(Math.abs(t.net))}</p>
+        <p className="text-xs leading-5 text-zinc-300">{money(t.earned)} earned · {money(t.cash)} cash fares · {money(t.commission)} commission</p>
+        {t.exceptions>0 && <p className="text-amber-200">{t.exceptions} trip(s) excluded pending reconciliation.</p>}
+        {data.request?<p role="status" className="mt-4 text-sm">Review · {data.request.status} · {money(Math.abs(data.request.net))} {data.request.reference} {data.request.reason}</p>:
+          !data.closed?<p className="mt-3 text-sm">Request review after midnight IST.</p>:
+          !!t.net && !t.exceptions && <button disabled={busy} onClick={submit} className="mt-4 min-h-11 rounded-xl bg-emerald-300 px-4 font-bold text-black">{busy?"Submitting…":t.net>0?"Request payout review":"Request cash reconciliation"}</button>}
+        {notice && <p role="alert">{notice}</p>}
       </div>
-      <Panel code="WIRE / 01" title="Payout Ledger">
-        <div className="hairline-b grid grid-cols-[100px_100px_1fr_1fr_1fr_120px] gap-3 px-2 py-2 mono text-[9px] tracking-[0.22em] uppercase text-muted-foreground">
-          <span>ID</span><span>Date</span><span>Gross</span><span>Fees</span><span>Net</span><span>Status</span>
-        </div>
-        {PAYOUTS.map((p) => (
-          <div key={p.id} className="hairline-b grid grid-cols-[100px_100px_1fr_1fr_1fr_120px] gap-3 px-2 py-3 items-center">
-            <span className="mono text-[11px] text-signal">{p.id}</span>
-            <span className="mono text-[11px]">{p.date}</span>
-            <span className="mono text-[12px]">₹{p.gross}</span>
-            <span className="mono text-[12px] text-muted-foreground">−₹{p.fees}</span>
-            <span className="mono text-[12px] font-bold">₹{p.net}</span>
-            <span className="mono text-[10px] tracking-[0.2em] uppercase text-signal">{p.status}</span>
-          </div>
-        ))}
-      </Panel>
-    </div>
-  );
-}
-
-function Stat({ k, v, accent }: { k: string; v: string; accent?: boolean }) {
-  return (
-    <div className={`hairline p-5 ${accent ? "brick" : "bg-card"}`}>
-      <div className="mono text-[10px] tracking-[0.22em] uppercase opacity-70">{k}</div>
-      <div className="serif text-[40px] font-black leading-none tracking-tighter mt-2">{v}</div>
-    </div>
-  );
+      <Panel code={String(t.trips)} title="Completed trips"><TripStatement rows={data.rows}/></Panel>
+    </>}
+  </div>;
 }

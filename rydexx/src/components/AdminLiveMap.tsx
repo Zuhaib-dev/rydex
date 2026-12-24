@@ -560,6 +560,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
           </button>
         </div>
 
+        <Link href="/admin/settlements" className="flex min-h-11 items-center justify-between border-b px-5 text-xs font-bold">Settlement review <span>↗</span></Link>
         {/* Console Tabs */}
         <div className="flex border-b border-gray-50">
           <button

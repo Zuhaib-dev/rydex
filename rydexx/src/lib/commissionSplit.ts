@@ -12,8 +12,9 @@ export function applyCommissionSplit(paidFare: number): {
   partnerAmount: number;
   adminCommission: number;
 } {
-  const safe = Math.max(0, paidFare);
-  const partnerAmount = Math.round(safe * 0.9 * 100) / 100;
-  const adminCommission = Math.round(safe * 0.1 * 100) / 100;
+  const paise = Math.round(Math.max(0, paidFare) * 100);
+  const driverPaise = Math.round(paise * 9 / 10);
+  const partnerAmount = driverPaise / 100;
+  const adminCommission = (paise - driverPaise) / 100;
   return { partnerAmount, adminCommission };
 }
