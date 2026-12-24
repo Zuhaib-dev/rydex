@@ -1,7 +1,10 @@
 import { Redis } from "ioredis";
 
-// Reuse existing Redis connection string or default to local
-const redis = new Redis(process.env.REDIS_URL || "redis://localhost:6379");
+// Serverless bundles can load this module even on routes with no Redis limiter.
+const redis = new Redis(process.env.REDIS_URL || "redis://localhost:6379", { lazyConnect: true });
+redis.on("error", (error: NodeJS.ErrnoException) => {
+  console.warn("Rate limit Redis connection error", error.code ?? error.name);
+});
 
 /**
  * Basic fixed-window rate limiter using Redis.
