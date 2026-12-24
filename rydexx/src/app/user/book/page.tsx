@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { Suspense, useMemo, useEffect, useState, useRef, useCallback } from "react";
 import { useNearbyVehicles } from "@/hooks/useNearbyVehicles";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -56,11 +57,43 @@ import { useSelector } from "react-redux";
 import { RootState } from "@/redux/store";
 
 export default function BookPage() {
-  return <Suspense fallback={<div className="h-dvh bg-zinc-900"/>}><TripEditor /></Suspense>;
+  return <Suspense fallback={<div className="h-dvh bg-zinc-900"/>}><BookingStart /></Suspense>;
 }
 
-function TripEditor() {
+function BookingStart() {
   const params = useSearchParams();
+  const repeat = params.get("repeat");
+  if (repeat === null) return <TripEditor params={params} />;
+  const reverse = params.get("return") === "1";
+  return <RepeatTrip key={repeat + ":" + reverse} id={repeat} reverse={reverse} />;
+}
+
+function RepeatTrip({ id, reverse }: { id: string; reverse: boolean }) {
+  const [draft, setDraft] = useState<URLSearchParams | null>(null);
+  const [failed, setFailed] = useState(() => !/^[a-f0-9]{24}$/i.test(id));
+  useEffect(() => {
+    if (!/^[a-f0-9]{24}$/i.test(id)) return;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    let disposed = false;
+    fetch(`/api/booking/${id}/repeat?return=${reverse ? 1 : 0}`, { cache: "no-store", signal: controller.signal })
+      .then(async res => {
+        if (!res.ok) throw new Error();
+        const data = await res.json();
+        if (!disposed) setDraft(new URLSearchParams(data));
+      })
+      .catch(() => { if (!disposed) setFailed(true); })
+      .finally(() => clearTimeout(timeout));
+    return () => { disposed = true; clearTimeout(timeout); controller.abort(); };
+  }, [id, reverse]);
+  if (draft) return <TripEditor params={draft} />;
+  return <main className="grid h-dvh place-content-center gap-4 text-center">
+    <p role="status">{failed ? "Could not load this trip." : "Loading your stops…"}</p>
+    {failed && <Link href="/user/book" className="underline">Plan a new ride</Link>}
+  </main>;
+}
+
+function TripEditor({ params }: { params: Pick<URLSearchParams, "get"> }) {
   const initialVehicle = params.get("vehicle") as VehicleType;
   const scheduled = new Date(params.get("scheduledAt") || "");
   const localTime = Number.isFinite(scheduled.getTime())

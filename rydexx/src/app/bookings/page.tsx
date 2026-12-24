@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import RideSafety from "@/components/RideSafety";
 
 import { motion, AnimatePresence } from "framer-motion";
@@ -213,6 +214,13 @@ export default function MyBookingsPage() {
                 {selectedBooking.status === "completed" && ["paid","cash","pass"].includes(selectedBooking.paymentStatus) &&
                   <a className="block rounded-xl border p-3 text-center text-sm font-semibold" download
                     href={`/api/booking/${selectedBooking._id}/receipt`}>Download trip receipt</a>}
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-2 text-center text-sm font-bold">
+                    <Link className="rounded-xl bg-white p-3 text-black" href={`/user/book?repeat=${selectedBooking._id}`}>Book again</Link>
+                    <Link className="rounded-xl border p-3" href={`/user/book?repeat=${selectedBooking._id}&return=1`}>Return trip</Link>
+                  </div>
+                  <p className="text-xs text-bone/75">Review your stops and check current fares before booking.</p>
+                </div>
                 <RideSafety key={selectedBooking._id} id={selectedBooking._id} />
                 <div className="flex justify-between items-start">
                   <div>

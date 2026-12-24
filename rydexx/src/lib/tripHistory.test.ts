@@ -5,6 +5,7 @@ import mongoose, { Types } from "mongoose";
 import Booking from "@/models/booking.model";
 import User from "@/models/user.model";
 import { tripHistory } from "./tripHistory";
+import { GET as repeat } from "@/app/api/booking/[id]/repeat/route";
 import { GET as receipt } from "@/app/api/booking/[id]/receipt/route";
 
 const user = new Types.ObjectId(), driver = new Types.ObjectId();
@@ -61,4 +62,17 @@ it("only issues receipts to the paying rider", async () => {
   actor = "";
   expect((await receipt(req(), ctx(id))).status).toBe(401);
   actor = String(user);
+});
+
+it("reuses only editable route preferences, including reversed coordinates", async () => {
+  expect(await (await repeat(req(), ctx(id))).json()).toEqual({
+    pickup: "A", pickupLng: "74", pickupLat: "34", drop: "B", dropLng: "74.1", dropLat: "34.1",
+    passengers: "2", vehicle: "car",
+  });
+  expect(await (await repeat(req("return=1"), ctx(id))).json()).toMatchObject({
+    pickup: "B", pickupLng: "74.1", pickupLat: "34.1", drop: "A", dropLng: "74", dropLat: "34",
+  });
+  expect((await repeat(req(), ctx(other))).status).toBe(404);
+  const active = await Booking.findOne({ status: "requested" });
+  expect((await repeat(req(), ctx(active!._id))).status).toBe(404);
 });
