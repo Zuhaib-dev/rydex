@@ -26,7 +26,7 @@ vi.mock("@/lib/redis", () => ({
 }));
 
 let mongoServer: MongoMemoryServer;
-let POST: any;
+let POST: typeof import("./route").POST;
 
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
@@ -54,7 +54,7 @@ beforeEach(async () => {
 describe("POST /api/admin/bookings/force-dispatch", () => {
   it("should force-dispatch a booking directly to awaiting_payment successfully even if Redis is down", async () => {
     // 1. Mock admin session
-    vi.mocked(auth as any).mockResolvedValue({
+    vi.mocked(auth as unknown as () => Promise<unknown>).mockResolvedValue({
       user: {
         id: new mongoose.Types.ObjectId().toString(),
         role: "admin",
@@ -112,6 +112,17 @@ describe("POST /api/admin/bookings/force-dispatch", () => {
       body: JSON.stringify(payload),
     });
 
+    expect((await POST(req.clone())).status).toBe(409);
+    await User.updateOne({ _id: partner._id }, { activeVehicleId: vehicle._id, lastLocationAt: new Date(0) });
+    expect((await POST(req.clone())).status).toBe(409);
+    await User.updateOne({ _id: partner._id }, { lastLocationAt: new Date(), isPartnerAvailable: false });
+    expect((await POST(req.clone())).status).toBe(409);
+    await User.updateOne({ _id: partner._id }, { isPartnerAvailable: true });
+    await Booking.updateOne({ _id: booking._id }, { passengers: 3 });
+    await Vehicle.updateOne({ _id: vehicle._id }, { seatingCapacity: 2 });
+    expect((await POST(req.clone())).status).toBe(409);
+    expect(emitBookingUpdated).not.toHaveBeenCalled();
+    await Vehicle.updateOne({ _id: vehicle._id }, { seatingCapacity: 4 });
     const response = await POST(req);
     expect(response.status).toBe(200);
 

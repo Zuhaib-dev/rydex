@@ -6,7 +6,7 @@ import User from "@/models/user.model";
 import Vehicle from "@/models/vehicle.model";
 import Booking from "@/models/booking.model";
 import SurgeZone from "@/models/surgeZone.model";
-import { MATCH_LOCATION_MAX_AGE_MS } from "@/lib/matching/config";
+import { dispatchBlock } from "@/lib/towerStatus";
 import { getRedisClient } from "@/lib/redis";
 
 export async function GET() {
@@ -22,7 +22,7 @@ export async function GET() {
     // 1. Fetch active rides (including all active ride statuses)
     const activeRides = await Booking.find({
       status: { $in: ["requested", "awaiting_payment", "confirmed", "arriving", "arrived", "started"] }
-    }).select("pickupLocation dropLocation driver status user vehicleType sosTriggered sosTriggeredAt").lean();
+    }).select("pickupLocation dropLocation pickupAddress dropAddress fare paymentStatus passengers driverAssignedAt driver status user vehicleType sosTriggered sosTriggeredAt").lean();
 
     const activeDriverIds = activeRides
       .map(r => r.driver)
@@ -37,7 +37,7 @@ export async function GET() {
         { isOnline: true },
         { _id: { $in: activeDriverIds } }
       ]
-    }).select("name email mobileNumber location image socketId lastLocationAt isOnline isPartnerAvailable isPartnerBlocked _id activeVehicleId currentVehicleType").lean();
+    }).select("name email location lastLocationAt isOnline isPartnerAvailable isPartnerBlocked _id activeVehicleId currentVehicleType").lean();
 
     // Fetch only active vehicles for these drivers to know their current vehicleType (car, bike, truck, etc.)
     const activeVehicleIds = drivers
@@ -48,7 +48,7 @@ export async function GET() {
       _id: { $in: activeVehicleIds },
       isActive: true,
       status: "approved"
-    }).select("owner type").lean();
+    }).select("owner type seatingCapacity").lean();
 
     const vehicleMap = new Map();
     activeVehicles.forEach(v => {
@@ -66,7 +66,7 @@ export async function GET() {
         owner: { $in: remainingDriverIds },
         isActive: true,
         status: "approved"
-      }).select("owner type").lean();
+      }).select("owner type seatingCapacity").lean();
 
       fallbackVehicles.forEach(v => {
         const key = v.owner.toString();
@@ -80,18 +80,18 @@ export async function GET() {
     // vehicle. Only the assigned, approved vehicle qualifies for matching.
     const assigned = new Map(activeVehicles.map(v => [String(v._id), v]));
     const occupied = new Map(activeRides.map(r => [String(r.driver), r.status]));
-    const cutoff = Date.now() - MATCH_LOCATION_MAX_AGE_MS;
+    const now = Date.now();
     const driversWithVehicleType = drivers.map(d => {
       const id = String(d._id);
       const vehicle = assigned.get(String(d.activeVehicleId));
       const status = occupied.get(id);
-      const matchStatus = d.isPartnerBlocked ? "Account blocked" :
-        status ? "Assigned ride · " + status.replaceAll("_", " ") :
-        !d.isOnline || d.isPartnerAvailable === false ? "Requests paused" :
-        !d.lastLocationAt || new Date(d.lastLocationAt).getTime() < cutoff ? "Waiting for fresh GPS" :
-        !vehicle || String(vehicle.owner) !== id ? "No approved vehicle selected" :
-        "Eligible for nearby searches · " + vehicle.type;
-      return {...d, matchStatus, vehicleType: vehicleMap.get(id) || d.currentVehicleType || "car"};
+      const selectedVehicle = !!vehicle && String(vehicle.owner) === id;
+      const blocked = dispatchBlock({ ...d, selectedVehicle }, now);
+      const vehicleType = vehicleMap.get(id) || d.currentVehicleType || "car";
+      const matchStatus = status ? "Assigned ride · " + status.replaceAll("_", " ") :
+        blocked || "Eligible for nearby searches · " + vehicleType;
+      return { ...d, selectedVehicle, seatingCapacity: selectedVehicle ? vehicle?.seatingCapacity : undefined,
+        matchStatus, vehicleType };
     });
 
     // 3. Fetch active surge zones (with Redis cache fallback, 2-minute TTL)

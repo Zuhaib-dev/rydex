@@ -1,3 +1,5 @@
+import { dispatchBlock } from "@/lib/towerStatus";
+import { fitsVehicle } from "@/lib/rideOptions";
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import dbConnect from "@/lib/db";
@@ -38,11 +40,16 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Partner not found" }, { status: 404 });
     }
 
-    const vehicle = await Vehicle.findOne({ owner: partnerId, type: booking.vehicleType, ...(partner.activeVehicleId ? { _id: partner.activeVehicleId } : {}), isActive: true, status: "approved" });
+    const blocked = dispatchBlock({ ...partner.toObject(), selectedVehicle: !!partner.activeVehicleId }, Date.now());
+    if (blocked) return NextResponse.json({ error: blocked }, { status: 409 });
+    const vehicle = await Vehicle.findOne({ owner: partnerId, type: booking.vehicleType, _id: partner.activeVehicleId, isActive: true, status: "approved" });
     if (!vehicle) {
       return NextResponse.json({ error: "Partner has no active approved vehicle" }, { status: 400 });
     }
 
+    if (!fitsVehicle(vehicle.type, booking.passengers, vehicle.seatingCapacity)) {
+      return NextResponse.json({ error: "Insufficient passenger capacity" }, { status: 409 });
+    }
     const assigned = await Booking.findOneAndUpdate(
       { _id: bookingId, driver: booking.driver, status: booking.status, paymentStatus: "pending" },
       { $set: {

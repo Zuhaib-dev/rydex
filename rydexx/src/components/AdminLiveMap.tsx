@@ -1,5 +1,7 @@
 "use client";
 
+import { dispatchBlock } from "@/lib/towerStatus";
+import { fitsVehicle } from "@/lib/rideOptions";
 import { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import Map, { Marker, Source, Layer } from "react-map-gl/maplibre";
 import type { Map as MapLibreMap, IControl } from "maplibre-gl";
@@ -23,7 +25,11 @@ import toast from "react-hot-toast";
 import SmoothAdminMarker from "@/components/map/SmoothAdminMarker";
 import { VehicleGlyph } from "@/components/ride/RideMapMarkers";
 import { getMapProps, MAP_PROVIDER, OLA_MAPS_API_KEY } from "@/lib/mapConfig";
-const fetcher = (url: string) => fetch(url).then((res) => res.json());
+const fetcher = async (url: string) => {
+  const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(10000) });
+  if (!res.ok) throw new Error("Tower sync failed");
+  return res.json();
+};
 
 interface Driver {
   _id: string;
@@ -34,6 +40,11 @@ interface Driver {
   lastLocationAt?: string;
   isOnline?: boolean;
   matchStatus?: string;
+  isPartnerBlocked?: boolean;
+  isPartnerAvailable?: boolean;
+  selectedVehicle?: boolean;
+  seatingCapacity?: number;
+  blocked?: string | null;
 }
 
 interface ActiveRide {
@@ -41,6 +52,9 @@ interface ActiveRide {
   status: string;
   pickupLocation: { coordinates: [number, number] };
   dropLocation: { coordinates: [number, number] };
+  vehicleType?: string;
+  passengers?: number;
+  driverAssignedAt?: string;
   pickupAddress?: string;
   dropAddress?: string;
   fare?: number;
@@ -121,14 +135,14 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
   const [selectedDriverId, setSelectedDriverId] = useState<string | null>(null);
   const [followMode, setFollowMode] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const [filterStatus, setFilterStatus] = useState<"all" | "available" | "active" | "sos">("all");
+  const [filterStatus, setFilterStatus] = useState<"all" | "available" | "unavailable" | "active" | "sos">("all");
   const [vehicleFilter, setVehicleFilter] = useState<"all" | "bike" | "auto" | "car" | "truck" | "loading">("all");
   const [mapStyle, setMapStyle] = useState("mapbox://styles/mapbox/dark-v11");
   const [resolvingSosId, setResolvingSosId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<"assets" | "pending">("assets");
   const [dispatchTargetRideId, setDispatchTargetRideId] = useState<string | null>(null);
 
-  const { data: liveDataRes, mutate: mutateLive } = useSWR(
+  const { data: liveDataRes, error: syncError, mutate: mutateLive } = useSWR(
     "/api/admin/map/live-data",
     fetcher,
     {
@@ -150,7 +164,16 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
     void mutateHeatmap();
   });
 
-  const drivers: Driver[] = liveDataRes?.data?.drivers || [];
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 5000);
+    return () => clearInterval(timer);
+  }, []);
+  const lastMapSync = liveDataRes?.data?.updatedAt || liveDataRes?.updatedAt;
+  const stale = !!syncError || !lastMapSync || !Number.isFinite(Date.parse(lastMapSync)) || now - Date.parse(lastMapSync) > 45000;
+  const drivers: Driver[] = useMemo(() => (liveDataRes?.data?.drivers ?? []).map((d: Driver) => ({
+    ...d, blocked: stale ? "Refresh tower data" : dispatchBlock(d, now),
+  })), [liveDataRes, stale, now]);
   const allOpenRides: ActiveRide[] = liveDataRes?.data?.activeRides || [];
   const activeRides: ActiveRide[] = allOpenRides.filter((r) => r.status !== "requested");
   const pendingRides: ActiveRide[] = allOpenRides.filter((r) => r.status === "requested");
@@ -177,7 +200,10 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
       if (
         !payload.driverId ||
         typeof payload.latitude !== "number" ||
-        typeof payload.longitude !== "number"
+        typeof payload.longitude !== "number" ||
+        !Number.isFinite(payload.latitude) || !Number.isFinite(payload.longitude) ||
+        Math.abs(payload.latitude) > 85.051129 || Math.abs(payload.longitude) > 180 ||
+        !payload.at || !Number.isFinite(payload.at) || payload.at > Date.now() + 5000
       ) {
         return;
       }
@@ -210,7 +236,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
           data: {
             ...currentData,
             drivers: currentDrivers.map((driver: Driver) =>
-              String(driver._id) === String(payload.driverId)
+              String(driver._id) === String(payload.driverId) && (!driver.lastLocationAt || Date.parse(driver.lastLocationAt) < payload.at!)
                 ? {
                     ...driver,
                     location: {
@@ -250,9 +276,8 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
   const [zoneMultiplier, setZoneMultiplier] = useState(1.5);
 
   const availableDrivers = drivers.filter(
-    (driver) => !activeRideDriverIds.has(String(driver._id)),
+    (driver) => !driver.blocked && !activeRideDriverIds.has(String(driver._id)),
   );
-  const lastMapSync = liveDataRes?.data?.updatedAt || liveDataRes?.updatedAt;
 
   // Blink effect for SOS alerts
   useEffect(() => {
@@ -480,16 +505,17 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
   };
 
   const counts = useMemo(() => {
-    let available = 0, active = 0, sos = 0;
+    let available = 0, unavailable = 0, active = 0, sos = 0;
     drivers.forEach(d => {
       if (vehicleFilter !== "all" && d.vehicleType?.toLowerCase() !== vehicleFilter) return;
       const isOnRide = activeRideDriverIds.has(String(d._id));
       const isSos = sosDriverIds.has(String(d._id));
       if (isSos) sos++;
       else if (isOnRide) active++;
+      else if (d.blocked) unavailable++;
       else available++;
     });
-    return { all: available + active + sos, available, active, sos };
+    return { all: available + unavailable + active + sos, available, unavailable, active, sos };
   }, [drivers, activeRideDriverIds, sosDriverIds, vehicleFilter]);
 
   const filteredDrivers = useMemo(() => {
@@ -504,7 +530,8 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
       const isOnRide = activeRideDriverIds.has(String(driver._id));
       const isSos = sosDriverIds.has(String(driver._id));
 
-      if (filterStatus === "available") return !isOnRide;
+      if (filterStatus === "available") return !isOnRide && !driver.blocked;
+      if (filterStatus === "unavailable") return !isOnRide && !!driver.blocked;
       if (filterStatus === "active") return isOnRide && !isSos;
       if (filterStatus === "sos") return isSos;
       return true;
@@ -517,8 +544,8 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
 
   const selectedDriverRide = useMemo(() => {
     if (!selectedDriverId) return null;
-    return activeRides.find(r => String(r.driver) === String(selectedDriverId)) || null;
-  }, [selectedDriverId, activeRides]);
+    return allOpenRides.find(r => String(r.driver) === String(selectedDriverId)) || null;
+  }, [selectedDriverId, allOpenRides]);
 
   if (!OLA_MAPS_API_KEY) return <div>Ola Maps API Key missing</div>;
 
@@ -528,6 +555,9 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
         ? "h-screen rounded-none border-none shadow-none" 
         : "h-[700px] rounded-[2.5rem] border border-gray-100 shadow-2xl"
     }`}>
+      {stale && (syncError || lastMapSync) && <button className="absolute bottom-16 left-1/2 z-50 min-h-11 -translate-x-1/2 rounded-xl bg-amber-200 px-4 text-xs font-bold text-black" onClick={() => void mutateLive()}>
+        Tower data delayed · Retry sync
+      </button>}
       {/* ── BACK NAVIGATION (FULL SCREEN ONLY) ── */}
       {isFullScreen && (
         <Link
@@ -553,7 +583,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
               {activeTab === "assets" ? `${filteredDrivers.length} units listed` : `${pendingRides.length} pending rides`}
             </p>
           </div>
-          <button 
+          <button aria-label="Close driver directory"
             onClick={() => setLeftPanelOpen(false)}
             className="h-8 w-8 rounded-lg border border-gray-100 text-gray-400 hover:text-black flex items-center justify-center"
           >
@@ -619,7 +649,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
 
             {/* Quick Filter Tabs with Counts */}
             <div className="px-4 py-2 border-b border-gray-50 flex gap-1 overflow-x-auto scrollbar-hide shrink-0">
-              {(["all", "available", "active", "sos"] as const).map((statusVal) => (
+              {(["all", "available", "unavailable", "active", "sos"] as const).map((statusVal) => (
                 <button
                   key={statusVal}
                   onClick={() => setFilterStatus(statusVal)}
@@ -670,7 +700,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
                           {driver.name}
                         </p>
                         <p className={`text-[10px] truncate ${isSelected ? "text-white/60" : "text-gray-400"}`}>
-                          {driver.email}
+                          {isOnJob ? driver.matchStatus : driver.blocked || "Available · " + driver.vehicleType}
                         </p>
                       </div>
                     </div>
@@ -681,7 +711,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
                           ? "bg-red-500 animate-pulse"
                           : isOnJob
                           ? "bg-blue-500 animate-pulse"
-                          : "bg-green-500"
+                          : driver.blocked ? "bg-zinc-400" : "bg-green-500"
                       }`} />
                     </div>
                   </div>
@@ -736,10 +766,10 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
               >
                 <div className="flex justify-between items-start mb-2">
                   <span className="bg-amber-100 text-amber-800 px-2 py-1 rounded-md text-[9px] font-black uppercase">
-                    Pending
+                    Pending {ride.driverAssignedAt && formatMapTime(ride.driverAssignedAt)}
                   </span>
                   <span className="text-[10px] font-bold text-gray-500 text-right max-w-[120px] truncate">
-                    User: {ride.user}
+                    {ride.vehicleType} · {ride.passengers ?? 1} pax
                   </span>
                 </div>
                 <div className="text-xs font-semibold text-gray-900 line-clamp-2 mb-1">
@@ -783,7 +813,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
           <ControlTowerMetric
             icon={<Radio size={12} />}
             label="Online"
-            value={drivers.length}
+            value={drivers.filter(d => d.isOnline).length}
             tone="emerald"
           />
           <ControlTowerMetric
@@ -807,9 +837,9 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
         </div>
 
         {/* Dynamic Last Sync Tag */}
-        <div className="absolute right-4 top-4 z-40 hidden rounded-full border border-gray-100 bg-white/95 px-3 py-1.5 text-[9px] font-black uppercase tracking-widest text-gray-700 shadow-sm backdrop-blur-md sm:flex sm:items-center sm:gap-2">
+        <div className="absolute right-4 bottom-4 z-40 hidden rounded-full border border-gray-100 bg-white/95 px-3 py-1.5 text-[9px] font-black uppercase tracking-widest text-gray-700 shadow-sm backdrop-blur-md sm:flex sm:items-center sm:gap-2">
           <Clock3 size={11} className="text-gray-400" />
-          {lastMapSync ? `Synced ${formatMapTime(lastMapSync)}` : "Live sync"}
+          {lastMapSync ? `Synced ${formatMapTime(lastMapSync)}` : "Connecting…"}
         </div>
 
         {/* Map Style Picker */}
@@ -996,7 +1026,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
                   : Infinity;
                 const isLocationStale = !driver.isOnline || locationAgeMs > 45_000;
 
-                const strokeColor = isLocationStale ? "#a1a1aa" : isSosRide ? "#ef4444" : isSelected ? "#fbbf24" : isOnRide ? "#3b82f6" : "#10b981";
+                const strokeColor = (isLocationStale || (!isOnRide && driver.blocked)) ? "#a1a1aa" : isSosRide ? "#ef4444" : isSelected ? "#fbbf24" : isOnRide ? "#3b82f6" : "#10b981";
                 const glowColor = isLocationStale ? "rgba(161,161,170,0.35)" : isSosRide ? "rgba(239,68,68,0.5)" : isSelected ? "rgba(251,191,36,0.5)" : isOnRide ? "rgba(59,130,246,0.5)" : "rgba(16,185,129,0.3)";
 
                 return (
@@ -1007,6 +1037,13 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
                     isActiveRide={isOnRide || isSosRide}
                     onClick={() => {
                         if (dispatchTargetRideId) {
+                          const target = pendingRides.find(r => r._id === dispatchTargetRideId);
+                          if (!target || target.user === driver._id || driver.blocked ||
+                              target.vehicleType !== driver.vehicleType ||
+                              !fitsVehicle(driver.vehicleType, target.passengers, driver.seatingCapacity)) {
+                            toast.error(driver.blocked || "Check the ride, vehicle type and passenger capacity.");
+                            return;
+                          }
                           if (isOnRide) {
                             toast.error("This driver is already on a ride.");
                             return;
@@ -1164,8 +1201,9 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
               <div className="space-y-3">
                 <h4 className="text-[10px] font-bold text-gray-500 uppercase tracking-widest">Customer matching</h4>
                 <p className="rounded-xl border border-gray-100 bg-gray-50 p-3 text-xs font-semibold text-gray-900">
-                  {selectedDriver.matchStatus ?? "Checking availability…"}
+                  {selectedDriverRide ? selectedDriver.matchStatus : selectedDriver.blocked || "Eligible for nearby searches · " + selectedDriver.vehicleType}
                 </p>
+                <p className="text-xs text-gray-600">Last GPS fix · {selectedDriver.lastLocationAt ? formatMapTime(selectedDriver.lastLocationAt) : "Unknown"}</p>
                   {/* Camera follow mode toggle */}
                   <label className="flex items-center justify-between p-3 bg-gray-50 border border-gray-100 rounded-xl cursor-pointer">
                     <div className="flex items-center gap-2">
@@ -1250,7 +1288,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
                 </div>
               ) : (
                 <div className="space-y-3 border-t border-gray-100 pt-5 text-center p-6 text-xs text-gray-400 font-semibold">
-                  This unit is currently idle and available for bookings.
+                  No assigned ride.
                 </div>
               )}
 
