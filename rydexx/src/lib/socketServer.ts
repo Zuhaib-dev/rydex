@@ -16,8 +16,8 @@ export async function emitToSocketServer(payload: {
   try {
     const redis = getRedisClient();
     await redis.publish("socket:emit", JSON.stringify(payload));
-  } catch (error) {
-    console.warn("Redis publish failed, falling back to HTTP POST emit:", error);
+  } catch {
+    console.warn("Redis publish unavailable. Using socket HTTP delivery.");
     try {
       const socketSecret = process.env.SOCKET_INTERNAL_SECRET;
       await axios.post(`${SOCKET_SERVER.replace(/\/+$/, "")}/emit`, payload, {
@@ -25,7 +25,7 @@ export async function emitToSocketServer(payload: {
         ...(socketSecret ? { headers: { "x-socket-secret": socketSecret } } : {}),
       });
     } catch (httpError) {
-      console.warn("Socket HTTP fallback emit failed:", httpError);
+      console.warn("Socket HTTP delivery failed", axios.isAxiosError(httpError) ? httpError.response?.status ?? httpError.code : "unknown");
     }
   }
 }

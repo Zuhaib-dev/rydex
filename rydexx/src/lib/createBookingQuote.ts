@@ -238,6 +238,7 @@ export async function loadValidQuote(quoteId: string, userId: string) {
 
   // 2. MongoDB fallback
   try {
+    await connectDb();
     const doc = await BookingQuote.findOne({
       _id: quoteId,
       user: userId,

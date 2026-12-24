@@ -19,6 +19,8 @@ import { GET as active } from "../../partner/bookings/active/route";
 import { rideOtp } from "@/lib/rideOtp";
 import { emitToSocketServer } from "@/lib/socketServer";
 
+import { findClosestEligiblePartner } from "@/lib/matching/findPartner";
+
 const rider = new Types.ObjectId();
 const driver = new Types.ObjectId();
 const vehicle = new Types.ObjectId();
@@ -27,8 +29,9 @@ vi.mock("@/lib/auth", () => ({ auth: () => ({ user: { id: caller } }) }));
 vi.mock("@/lib/db", () => ({ default: vi.fn() }));
 vi.mock("@/lib/adminEvents", () => ({ notifyAdminDashboard: vi.fn() }));
 vi.mock("@/lib/socketServer", () => ({ emitToSocketServer: vi.fn() }));
+const lock = vi.fn(async (): Promise<string | null> => { throw new Error("ENOTFOUND"); });
 vi.mock("@/lib/redis", () => ({ getRedisClient: () => ({
-  get: async () => null, del: vi.fn(), set: async () => "OK",
+  get: async () => null, del: vi.fn(), set: lock,
   // A valid mobile fix can exist in MongoDB while the secondary geo index is empty.
   geosearch: async () => [],
   pipeline: () => ({ get: vi.fn(), exec: async () => [[null, null]] }),
@@ -79,6 +82,13 @@ it("books once, accepts, selects cash and completes both OTP legs with private r
   expect(available.areas).toEqual([{latitude: 34.002, longitude: 74.002, count: 1}]);
   expect(JSON.stringify(available)).not.toContain(String(driver));
   expect(JSON.stringify(available)).not.toContain("ABC123");
+  const match = () => findClosestEligiblePartner({pickupCoordinates:[74,34],vehicleType:"car",radiusMeters:5000});
+  lock.mockResolvedValueOnce(null);
+  expect(await match()).toBeNull();
+  const indexes = vi.spyOn(Booking.collection,"indexes").mockResolvedValueOnce([]);
+  try {
+    await expect(match()).rejects.toThrow("Driver uniqueness constraint unavailable");
+  } finally {indexes.mockRestore();}
   const book = () => create(request({ quoteId: String(quote._id), driverId: String(rider) }));
   const [first, second] = await Promise.all([book(), book()]);
   const { booking } = await first.json();

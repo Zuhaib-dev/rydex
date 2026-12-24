@@ -37,6 +37,6 @@ export async function notifyAdminDashboard(
       },
     );
   } catch (error) {
-    console.warn("Admin dashboard notify failed:", error);
+    console.warn("Admin dashboard notify failed", axios.isAxiosError(error) ? error.response?.status ?? error.code : "unknown");
   }
 }
