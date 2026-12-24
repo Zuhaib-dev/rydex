@@ -49,7 +49,7 @@ export interface ClientToServerEvents {
   "partner-availability": (data: { available: boolean }, ack?: (ok: boolean) => void) => void;
   "watch-nearby": (point: {latitude: number; longitude: number}) => void;
   "leave-nearby": () => void;
-  "partner-heartbeat": () => void;
+  "partner-heartbeat": (ack?: (ok: boolean) => void) => void;
   "route-deviation": (data: { bookingId: string; driverId?: string; latitude: number; longitude: number }) => void;
   "join-validator": () => void;
   "verify-pass": (data: { token: string; bookingId: string }) => void;
@@ -205,21 +205,26 @@ export function setupSocketHandlers(io: Server<ClientToServerEvents, ServerToCli
       }
     });
 
-    socket.on("partner-heartbeat", async () => {
-      if (!socket.userId) return;
+    socket.on("partner-heartbeat", async ack => {
+      const reply = (ok: boolean) => { if (typeof ack === "function") ack(ok); };
+      if (!socket.userId) return reply(false);
       try {
-        const partner = await User.findOne({
+        const partner = await User.exists({
           _id: socket.userId,
           role: "partner",
           partnerStatus: "approved",
           isPartnerBlocked: { $ne: true },
-        }).select("_id").lean();
-        if (!partner) return;
+          isOnline: true,
+          isPartnerAvailable: true,
+        });
+        if (!partner) return reply(false);
 
-        // Keep presence alive without pretending an old GPS fix is new.
-        await redisPub.set(`presence:driver:${socket.userId}`, "online", "EX", 60);
-      } catch (err) {
-        console.error("Partner presence heartbeat failed:", err);
+        // A missing lease requires a fresh availability handshake. A heartbeat
+        // alone cannot undo an offline toggle or refresh an old coordinate.
+        const renewed = await redisPub.expire(`presence:driver:${socket.userId}`, 60);
+        reply(renewed === 1);
+      } catch {
+        reply(false);
       }
     });
 

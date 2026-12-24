@@ -1,5 +1,5 @@
 import React from "react";
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import PartnerLiveTracker, { useActiveRideTracking } from "./PartnerLiveTracker";
 
@@ -9,7 +9,11 @@ let online = false;
 let hasFix = true;
 const socket = {
   connected: true, on: vi.fn(), off: vi.fn(), emit: vi.fn(),
-  timeout: () => ({emit: (_event: string, _data: unknown, ack: (err: null, ok: boolean) => void) => { availability(_data); ack(null,true); }}),
+  timeout: () => ({emit: (event: string, data: unknown, ack?: (err: null, ok: boolean) => void) => {
+    if (event === "partner-heartbeat" && typeof data === "function") return data(null,false);
+    availability(data);
+    ack?.(null,true);
+  }}),
   volatile: {emit: publish},
 };
 vi.mock("@/lib/socket", () => ({ getSocket: () => socket }));
@@ -63,5 +67,24 @@ it("pauses dispatch until GPS is ready and again when the fix expires", () => {
     page.unmount();
     online = false;
     hasFix = true;
+  }
+});
+
+it("reconfirms availability on a failed heartbeat only with a fresh location", () => {
+  vi.useFakeTimers();
+  online = true;
+  availability.mockClear();
+  const page = render(<PartnerLiveTracker><Trip active={false}/></PartnerLiveTracker>);
+  try {
+    expect(availability).toHaveBeenCalledTimes(1);
+    act(() => vi.advanceTimersByTime(15000));
+    expect(availability).toHaveBeenCalledTimes(2);
+    expect(availability).toHaveBeenLastCalledWith({available:true});
+    act(() => vi.advanceTimersByTime(15000));
+    expect(availability).toHaveBeenCalledTimes(2);
+  } finally {
+    page.unmount();
+    online = false;
+    vi.useRealTimers();
   }
 });

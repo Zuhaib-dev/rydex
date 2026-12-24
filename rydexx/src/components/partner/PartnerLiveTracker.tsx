@@ -67,7 +67,14 @@ export default function PartnerLiveTracker({ children }: { children: React.React
       ready = false;
       setPresence("connecting");
     };
+    const hasFreshFix = () => latest.current.position &&
+      usableFix(gpsPoint(latest.current.position), null, Date.now());
     const identify = () => {
+      if (available && !hasFreshFix()) {
+        ready = false;
+        setPresence("unavailable");
+        return;
+      }
       const attempt = ++generation;
       ready = false;
       sent = null;
@@ -110,16 +117,26 @@ export default function PartnerLiveTracker({ children }: { children: React.React
 
     socket.on("admin-action", handleAdminAction);
 
-    const heartbeat = setInterval(() => {
+    const renew = () => {
       if (!socket.connected) return;
-      if (!ready) identify();
-      else if (available) socket.emit("partner-heartbeat");
-    }, 15_000);
+      if (!ready) return identify();
+      if (!available || !hasFreshFix()) return;
+      const attempt = generation;
+      socket.timeout(5000).emit("partner-heartbeat", (err: Error | null, ok: boolean) => {
+        if (disposed || generation !== attempt || !socket.connected || (!err && ok)) return;
+        setPresence("connecting");
+        identify();
+      });
+    };
+    const resume = () => { if (!document.hidden) renew(); };
+    const heartbeat = setInterval(renew, 15_000);
+    document.addEventListener("visibilitychange", resume);
 
     return () => {
       disposed = true;
       send.current = null;
       clearInterval(heartbeat);
+      document.removeEventListener("visibilitychange", resume);
       socket.off("connect", identify);
       socket.off("disconnect", disconnect);
       socket.off("admin-action", handleAdminAction);

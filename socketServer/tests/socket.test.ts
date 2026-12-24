@@ -169,6 +169,29 @@ describe("WebSocket Realtime Integration Tests", () => {
     }
   });
 
+  it("requires a new availability handshake after presence cleanup", async () => {
+    const {redisPub} = await import("../src/services/redis.js");
+    const {cleanStaleDrivers} = await import("../src/services/cron.js");
+    const driver = await User.create({name:"Resume", email:"resume@example.test",
+      role:"partner", partnerStatus:"approved"});
+    const client = authenticatedSocket(String(driver._id));
+    const heartbeat = () => client.timeout(2500).emitWithAck("partner-heartbeat");
+    const toggle = (available: boolean) => client.timeout(2500).emitWithAck("partner-availability",{available});
+    try {
+      expect(await toggle(true)).toBe(true);
+      expect(await heartbeat()).toBe(true);
+      await redisPub.del("presence:driver:" + driver._id);
+      expect(await heartbeat()).toBe(false);
+      await cleanStaleDrivers();
+      expect(await heartbeat()).toBe(false);
+      expect(await toggle(true)).toBe(true);
+      expect(await heartbeat()).toBe(true);
+      expect(await toggle(false)).toBe(true);
+      expect(await heartbeat()).toBe(false);
+      expect(await User.findById(driver._id)).toMatchObject({isOnline:false,isPartnerAvailable:false});
+    } finally { client.disconnect(); }
+  });
+
   it("keeps an explicit offline choice across identity refreshes", async () => {
     const driver = await User.create({name: "Offline", email: "off@example.com",
       role: "partner", partnerStatus: "approved", isOnline: true, isPartnerAvailable: true});
