@@ -3,10 +3,12 @@
 import RideSafety from "@/components/RideSafety";
 
 import { motion, AnimatePresence } from "framer-motion";
-import axios from "axios";
-import { ArrowLeft, Loader2, X, ArrowUpRight } from "lucide-react";
+import TripFilter, { TripPages } from "@/components/TripFilter";
+import useSWR from "swr";
+import { useSession } from "next-auth/react";
+import { Loader2, X, ArrowUpRight } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import Nav from "@/components/landing/sections/Nav";
 import Ticker from "@/components/landing/sections/Ticker";
 import Foot from "@/components/landing/sections/Foot";
@@ -49,12 +51,18 @@ function formatShortDate(dateStr: string) {
 
 export default function MyBookingsPage() {
   const router = useRouter();
-  const [bookings, setBookings] = useState<UserBooking[]>([]);
-  const [loading, setLoading] = useState(true);
+  const account = useSession().data?.user.id;
+  const [group, setGroup] = useState("all");
   const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [total, setTotal] = useState(0);
+  const { data, error, mutate, isLoading: loading } = useSWR<{
+    bookings: UserBooking[]; pagination: { total: number; pages: number };
+  }>(account ? [`/api/user/bookings?page=${page}&group=${group}`, account] : null, async ([url]: [string, string]) => {
+    const res = await fetch(url, { cache: "no-store" });
+    if (!res.ok) throw new Error();
+    return res.json();
+  });
+  const bookings = data?.bookings ?? [];
+  const total = data?.pagination.total ?? 0;
   const [selectedBooking, setSelectedBooking] = useState<UserBooking | null>(null);
 
   const handleBookingClick = (booking: UserBooking) => {
@@ -66,41 +74,6 @@ export default function MyBookingsPage() {
     } else {
       setSelectedBooking(booking);
     }
-  };
-
-  const fetchBookings = async (pageNum: number) => {
-    if (pageNum === 1) setLoading(true);
-    else setLoadingMore(true);
-
-    try {
-      const res = await axios.get(`/api/user/bookings?page=${pageNum}&limit=10`);
-      const newBookings = res.data.bookings || [];
-      const pagination = res.data.pagination;
-
-      if (pageNum === 1) {
-        setBookings(newBookings);
-      } else {
-        setBookings((prev) => [...prev, ...newBookings]);
-      }
-
-      setHasMore(pageNum < (pagination?.pages || 1));
-      setTotal(pagination?.total || 0);
-    } catch (err) {
-      if (pageNum === 1) setBookings([]);
-    } finally {
-      setLoading(false);
-      setLoadingMore(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchBookings(1);
-  }, []);
-
-  const handleLoadMore = () => {
-    const next = page + 1;
-    setPage(next);
-    fetchBookings(next);
   };
 
   return (
@@ -115,6 +88,8 @@ export default function MyBookingsPage() {
           subtitle={`Ledger of dispatched trips · ${total} total tickets`} 
         />
 
+        <TripFilter value={group} change={value => { setGroup(value); setPage(1); }} />
+        {error && <button onClick={() => mutate()} className="min-h-11 text-sm underline">Could not load trips · Retry</button>}
         <Panel code="LOG / 01" title="Booking Ledger">
           <div className="hidden md:block">
             <div className="hairline-b grid grid-cols-[100px_1fr_2fr_80px_100px_120px] gap-3 px-2 py-2 mono text-[9px] tracking-[0.22em] uppercase text-muted-foreground">
@@ -127,7 +102,7 @@ export default function MyBookingsPage() {
               </div>
             )}
             
-            {!loading && bookings.length === 0 && (
+            {!loading && !error && bookings.length === 0 && (
               <div className="p-8 text-center mono text-[11px] tracking-[0.22em] uppercase text-muted-foreground">
                 No bookings found on record.
               </div>
@@ -201,18 +176,7 @@ export default function MyBookingsPage() {
             })}
           </div>
 
-          {hasMore && (
-            <div className="pt-6 pb-2">
-              <button
-                onClick={handleLoadMore}
-                disabled={loadingMore}
-                className="w-full flex items-center justify-center gap-2 border border-bone/30 bg-background px-4 py-3 hover:bg-signal hover:text-bone hover:border-signal transition-colors mono text-[11px] tracking-[0.2em] uppercase disabled:opacity-50"
-              >
-                {loadingMore && <Loader2 size={12} className="animate-spin" />}
-                {loadingMore ? "LOADING..." : "LOAD OLDER TICKETS"}
-              </button>
-            </div>
-          )}
+          <TripPages page={page} pages={data?.pagination.pages} change={setPage} />
         </Panel>
       </main>
 
@@ -232,7 +196,7 @@ export default function MyBookingsPage() {
               initial={{ opacity: 0, y: 20, scale: 0.98 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 20, scale: 0.98 }}
-              className="bg-ink border border-bone/30 w-full max-w-md overflow-hidden text-bone"
+              className="bg-ink border border-bone/30 w-full max-w-md max-h-[90dvh] overflow-y-auto text-bone"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="border-b border-bone/30 p-4 flex items-center justify-between brick">
@@ -246,6 +210,9 @@ export default function MyBookingsPage() {
               </div>
 
               <div className="p-6 space-y-8">
+                {selectedBooking.status === "completed" && ["paid","cash","pass"].includes(selectedBooking.paymentStatus) &&
+                  <a className="block rounded-xl border p-3 text-center text-sm font-semibold" download
+                    href={`/api/booking/${selectedBooking._id}/receipt`}>Download trip receipt</a>}
                 <RideSafety key={selectedBooking._id} id={selectedBooking._id} />
                 <div className="flex justify-between items-start">
                   <div>
