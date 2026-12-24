@@ -95,24 +95,24 @@ export async function GET() {
     });
 
     // 3. Fetch active surge zones (with Redis cache fallback, 2-minute TTL)
-    const redis = getRedisClient();
+
     const cacheKey = "cache:surge_zones";
     let surgeZones = null;
     try {
-      const cachedZones = await redis.get(cacheKey);
+      const cachedZones = await getRedisClient().get(cacheKey);
       if (cachedZones) {
         surgeZones = JSON.parse(cachedZones);
       }
-    } catch (err) {
-      console.error("Redis error reading surge zones cache:", err);
+    } catch {
+      console.warn("Surge cache unavailable. Using database zones.");
     }
 
     if (!surgeZones) {
       surgeZones = await SurgeZone.find({ isActive: true }).lean();
       try {
-        await redis.set(cacheKey, JSON.stringify(surgeZones), "EX", 120);
-      } catch (err) {
-        console.error("Redis error writing surge zones cache:", err);
+        await getRedisClient().set(cacheKey, JSON.stringify(surgeZones), "EX", 120);
+      } catch {
+        console.warn("Surge cache update skipped.");
       }
     }
 
@@ -124,7 +124,7 @@ export async function GET() {
         surgeZones,
         updatedAt: new Date().toISOString(),
       }
-    });
+    }, { headers: { "Cache-Control": "private, no-store" } });
 
   } catch (error: unknown) {
     console.error("Live map data fetch error:", error);

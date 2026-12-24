@@ -29,11 +29,22 @@ const nextConfig: NextConfig = {
 
 export default withPWA({
   dest: "public",
-  cacheOnFrontEndNav: true,
-  aggressiveFrontEndNavCaching: true,
-  reloadOnOnline: true,
+  cacheStartUrl: false,
+  cacheOnFrontEndNav: false,
+  aggressiveFrontEndNavCaching: false,
+  reloadOnOnline: false,
   disable: process.env.NODE_ENV === "development",
   workboxOptions: {
     disableDevLogs: true,
+    // Only immutable build assets can be reused across accounts. Never replay
+    // a cached ride, authenticated response or revoked public share link.
+    runtimeCaching: [
+      {
+        urlPattern: ({ sameOrigin, url }) => sameOrigin && url.pathname.startsWith("/_next/static/"),
+        handler: "CacheFirst",
+        options: { cacheName: "rydex-static-v1", expiration: { maxEntries: 128, maxAgeSeconds: 604800 } },
+      },
+      { urlPattern: ({ sameOrigin }) => sameOrigin, handler: "NetworkOnly" },
+    ],
   },
 })(nextConfig);

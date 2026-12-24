@@ -1,9 +1,10 @@
 "use client";
 
+import { acceptFix, coordinateCounts, type Fix } from "@/lib/towerPositions";
 import { dispatchBlock } from "@/lib/towerStatus";
 import { fitsVehicle } from "@/lib/rideOptions";
 import { useEffect, useRef, useState, useCallback, useMemo } from "react";
-import Map, { Marker, Source, Layer } from "react-map-gl/maplibre";
+import MapView, { Source, Layer } from "react-map-gl/maplibre";
 import type { Map as MapLibreMap, IControl } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import "@mapbox/mapbox-gl-draw/dist/mapbox-gl-draw.css";
@@ -14,9 +15,9 @@ import { mapboxDrawTheme } from "@/lib/mapboxDrawTheme";
 import MapboxDraw from "@mapbox/mapbox-gl-draw";
 import { motion, AnimatePresence } from "motion/react";
 import { 
-  Car, Bike, Truck, Navigation, Save, X, Activity, AlertTriangle, 
+  Car, Bike, Truck, Save, X, Activity, AlertTriangle,
   Crosshair, Radio, ShieldAlert, Layers, Clock3, Search, 
-  Compass, Map as MapIcon, Phone, ShieldCheck,
+  Compass, Map as MapIcon,
   ChevronLeft, ChevronRight, CheckCircle2, Lock, RefreshCw
 } from "lucide-react";
 import Link from "next/link";
@@ -24,7 +25,7 @@ import axios from "axios";
 import toast from "react-hot-toast";
 import SmoothAdminMarker from "@/components/map/SmoothAdminMarker";
 import { VehicleGlyph } from "@/components/ride/RideMapMarkers";
-import { getMapProps, MAP_PROVIDER, OLA_MAPS_API_KEY } from "@/lib/mapConfig";
+import { getMapProps, MAP_PROVIDER, MAPBOX_TOKEN, OLA_MAPS_API_KEY } from "@/lib/mapConfig";
 const fetcher = async (url: string) => {
   const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(10000) });
   if (!res.ok) throw new Error("Tower sync failed");
@@ -73,17 +74,8 @@ interface SurgeZone {
 }
 
 interface SearchLogPoint {
+  weight: number;
   location?: { coordinates?: [number, number] };
-}
-
-interface LiveMapResponse {
-  success: boolean;
-  data?: {
-    drivers: Driver[];
-    activeRides: ActiveRide[];
-    surgeZones: SurgeZone[];
-    updatedAt?: string;
-  };
 }
 
 interface DrawEvent {
@@ -102,7 +94,6 @@ function getBezierCurveCoordinates(start: [number, number], end: [number, number
   // Offset perpendicular to create a curve
   const dx = lng2 - lng1;
   const dy = lat2 - lat1;
-  const length = Math.sqrt(dx * dx + dy * dy);
   
   // Perpendicular vector offset (proportional to distance)
   const offsetScale = 0.12;
@@ -128,7 +119,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
   const [mapLoaded, setMapLoaded] = useState(false);
   const mapRef = useRef<MapLibreMap | null>(null);
   const drawRef = useRef<MapboxDraw | null>(null);
-  const [sosBlink, setSosBlink] = useState(false);
+  const [positions, setPositions] = useState(() => new Map<string, Fix>());
 
   // Redesign Layout State
   const [leftPanelOpen, setLeftPanelOpen] = useState(true);
@@ -153,16 +144,15 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
     },
   );
 
-  const { data: heatmapDataRes, mutate: mutateHeatmap } = useSWR(
+  const { data: heatmapDataRes } = useSWR(
     "/api/admin/map/heatmap",
     fetcher,
-    { revalidateOnFocus: false },
+    { revalidateOnFocus: false, refreshInterval: 60000 },
   );
 
   useAdminRealtimeRefresh("map", () => {
     void mutateLive();
-    void mutateHeatmap();
-  });
+  }, true, true);
 
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -171,14 +161,18 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
   }, []);
   const lastMapSync = liveDataRes?.data?.updatedAt || liveDataRes?.updatedAt;
   const stale = !!syncError || !lastMapSync || !Number.isFinite(Date.parse(lastMapSync)) || now - Date.parse(lastMapSync) > 45000;
-  const drivers: Driver[] = useMemo(() => (liveDataRes?.data?.drivers ?? []).map((d: Driver) => ({
-    ...d, blocked: stale ? "Refresh tower data" : dispatchBlock(d, now),
-  })), [liveDataRes, stale, now]);
-  const allOpenRides: ActiveRide[] = liveDataRes?.data?.activeRides || [];
-  const activeRides: ActiveRide[] = allOpenRides.filter((r) => r.status !== "requested");
-  const pendingRides: ActiveRide[] = allOpenRides.filter((r) => r.status === "requested");
-  const surgeZones: SurgeZone[] = liveDataRes?.data?.surgeZones || [];
-  const searchLogs: SearchLogPoint[] = heatmapDataRes?.data || [];
+  const drivers: Driver[] = useMemo(() => (liveDataRes?.data?.drivers ?? []).map((driver: Driver) => {
+    const fix = positions.get(driver._id);
+    const d: Driver = fix && fix.at > (Date.parse(driver.lastLocationAt ?? "") || 0)
+      ? { ...driver, lastLocationAt: new Date(fix.at).toISOString(), location: { coordinates: [fix.longitude, fix.latitude] } }
+      : driver;
+    return { ...d, blocked: stale ? "Refresh tower data" : dispatchBlock(d, now) };
+  }), [liveDataRes, positions, stale, now]);
+  const driverById = useMemo(() => new Map(drivers.map(d => [d._id, d])), [drivers]);
+  const overlaps = useMemo(() => coordinateCounts(drivers), [drivers]);
+  const allOpenRides = useMemo<ActiveRide[]>(() => liveDataRes?.data?.activeRides ?? [], [liveDataRes]);
+  const activeRides = useMemo(() => allOpenRides.filter(r => r.status !== "requested"), [allOpenRides]);
+  const pendingRides = useMemo(() => allOpenRides.filter(r => r.status === "requested"), [allOpenRides]);
 
   // A requested ride already reserves its assigned partner while waiting for
   // acceptance; the tower must not offer that partner for another dispatch.
@@ -191,65 +185,19 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
   useEffect(() => {
     const socket = getSocket();
 
-    const handleDriverLocation = (payload: {
-      driverId?: string;
-      latitude?: number;
-      longitude?: number;
-      at?: number;
-    }) => {
-      if (
-        !payload.driverId ||
-        typeof payload.latitude !== "number" ||
-        typeof payload.longitude !== "number" ||
-        !Number.isFinite(payload.latitude) || !Number.isFinite(payload.longitude) ||
-        Math.abs(payload.latitude) > 85.051129 || Math.abs(payload.longitude) > 180 ||
-        !payload.at || !Number.isFinite(payload.at) || payload.at > Date.now() + 5000
-      ) {
-        return;
-      }
-
-      // If followMode is active and this is our selected driver, pan map
-      if (followMode && selectedDriverId === payload.driverId && mapRef.current) {
-        mapRef.current.easeTo({
-          center: [payload.longitude, payload.latitude],
-          zoom: mapRef.current.getZoom(),
-          duration: 800
-        });
-      }
-
-      void mutateLive((current: LiveMapResponse | undefined) => {
-        const currentDrivers = current?.data?.drivers;
-        if (!Array.isArray(currentDrivers)) return current;
-        const currentData = current?.data;
-        if (!currentData) return current;
-
-        const hasDriver = currentDrivers.some(
-          (driver: Driver) => String(driver._id) === String(payload.driverId),
-        );
-        if (!hasDriver) {
-          void mutateLive();
-          return current;
-        }
-
-        return {
-          ...current,
-          data: {
-            ...currentData,
-            drivers: currentDrivers.map((driver: Driver) =>
-              String(driver._id) === String(payload.driverId) && (!driver.lastLocationAt || Date.parse(driver.lastLocationAt) < payload.at!)
-                ? {
-                    ...driver,
-                    location: {
-                      type: "Point",
-                      coordinates: [payload.longitude, payload.latitude],
-                    },
-                    lastLocationAt: new Date(payload.at ?? Date.now()).toISOString(),
-                  }
-                : driver,
-            ),
-          },
-        };
-      }, false);
+    // Keep GPS deltas separate from SWR so a burst cannot cancel a ride or SOS refresh.
+    const latest = new Map<string, Fix>();
+    let flush: ReturnType<typeof setTimeout> | undefined;
+    const handleDriverLocation = (payload: Fix) => {
+      if (!acceptFix(payload, Date.now(), latest.get(payload.driverId)?.at)) return;
+      latest.set(payload.driverId, payload);
+      if (flush) return;
+      flush = setTimeout(() => {
+        flush = undefined;
+        const cutoff = Date.now() - 45000;
+        for (const [id, fix] of latest) if (fix.at < cutoff) latest.delete(id);
+        setPositions(new Map(latest));
+      }, 200);
     };
 
     socket.on("admin-driver-location", handleDriverLocation);
@@ -266,10 +214,11 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
     socket.on("system-telemetry-update", handleTelemetryUpdate);
 
     return () => {
+      clearTimeout(flush);
       socket.off("admin-driver-location", handleDriverLocation);
       socket.off("system-telemetry-update", handleTelemetryUpdate);
     };
-  }, [mutateLive, followMode, selectedDriverId]);
+  }, []);
 
   const [activeFeature, setActiveFeature] = useState<GeoJSON.Feature | null>(null);
   const [zoneName, setZoneName] = useState("");
@@ -278,13 +227,6 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
   const availableDrivers = drivers.filter(
     (driver) => !driver.blocked && !activeRideDriverIds.has(String(driver._id)),
   );
-
-  // Blink effect for SOS alerts
-  useEffect(() => {
-    if (!hasSos) return;
-    const interval = setInterval(() => setSosBlink((v) => !v), 700);
-    return () => clearInterval(interval);
-  }, [hasSos]);
 
   const handleMapLoad = useCallback((e: { target: MapLibreMap }) => {
     setMapLoaded(true);
@@ -395,7 +337,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
       } else {
         throw new Error("Failed");
       }
-    } catch (err) {
+    } catch {
       toast.error(`Failed to send command`, { id: toastId });
     }
   };
@@ -415,9 +357,9 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
     activeRides
       .filter((ride) => !ride.sosTriggered)
       .forEach((ride) => {
-        const driver = drivers.find((d) => d._id === ride.driver);
+        const driver = driverById.get(ride.driver);
         if (!driver?.location) return;
-        const target = ride.status === "arriving"
+        const target = ride.status !== "started"
           ? ride.pickupLocation.coordinates
           : ride.dropLocation.coordinates;
         
@@ -431,7 +373,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
               coordinates: curveCoords,
             },
           });
-        } catch (e) {
+        } catch {
           // Fallback to straight line
           features.push({
             type: "Feature",
@@ -444,14 +386,14 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
         }
       });
     return { type: "FeatureCollection" as const, features };
-  }, [activeRides, drivers]);
+  }, [activeRides, driverById]);
 
   const sosRideLinesGeoJSON = useMemo(() => {
     const features: GeoJSON.Feature<GeoJSON.LineString>[] = [];
     sosRides.forEach((ride) => {
-      const driver = drivers.find((d) => d._id === ride.driver);
+      const driver = driverById.get(ride.driver);
       if (!driver?.location) return;
-      const target = ride.status === "arriving"
+      const target = ride.status !== "started"
         ? ride.pickupLocation.coordinates
         : ride.dropLocation.coordinates;
       
@@ -465,7 +407,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
             coordinates: curveCoords,
           },
         });
-      } catch (e) {
+      } catch {
         features.push({
           type: "Feature",
           properties: {},
@@ -477,32 +419,32 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
       }
     });
     return { type: "FeatureCollection" as const, features };
-  }, [sosRides, drivers]);
+  }, [sosRides, driverById]);
 
   // Heatmap GeoJSON
-  const heatmapGeoJSON: GeoJSON.FeatureCollection<GeoJSON.Point> = {
+  const heatmapGeoJSON = useMemo<GeoJSON.FeatureCollection<GeoJSON.Point>>(() => ({
     type: "FeatureCollection",
-    features: searchLogs
+    features: ((heatmapDataRes?.data ?? []) as SearchLogPoint[])
       .filter((log) => log.location?.coordinates)
       .map((log) => ({
         type: "Feature" as const,
-        properties: { weight: 1 },
+        properties: { weight: log.weight },
         geometry: {
           type: "Point" as const,
           coordinates: log.location?.coordinates ?? [0, 0],
         },
       })),
-  };
+  }), [heatmapDataRes]);
 
   // Surge zones GeoJSON
-  const surgeGeoJSON: GeoJSON.FeatureCollection = {
+  const surgeGeoJSON = useMemo<GeoJSON.FeatureCollection>(() => ({
     type: "FeatureCollection",
-    features: surgeZones.map((zone: SurgeZone) => ({
+    features: (liveDataRes?.data?.surgeZones ?? []).map((zone: SurgeZone) => ({
       type: "Feature" as const,
       properties: { name: zone.name, multiplier: zone.multiplier },
       geometry: zone.area,
     })),
-  };
+  }), [liveDataRes]);
 
   const counts = useMemo(() => {
     let available = 0, unavailable = 0, active = 0, sos = 0;
@@ -542,12 +484,20 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
     return drivers.find(d => d._id === selectedDriverId) || null;
   }, [selectedDriverId, drivers]);
 
+  const followPoint = selectedDriver?.location?.coordinates;
+  const followLng = followPoint?.[0], followLat = followPoint?.[1];
+  useEffect(() => {
+    if (mapLoaded && followMode && followLng != null && followLat != null) {
+      mapRef.current?.easeTo({ center: [followLng, followLat], duration: 800 });
+    }
+  }, [mapLoaded, followMode, followLng, followLat]);
+
   const selectedDriverRide = useMemo(() => {
     if (!selectedDriverId) return null;
     return allOpenRides.find(r => String(r.driver) === String(selectedDriverId)) || null;
   }, [selectedDriverId, allOpenRides]);
 
-  if (!OLA_MAPS_API_KEY) return <div>Ola Maps API Key missing</div>;
+  if (MAP_PROVIDER === "mapbox" ? !MAPBOX_TOKEN : !OLA_MAPS_API_KEY) return <div>Map credentials missing</div>;
 
   return (
     <div className={`flex w-full overflow-hidden relative text-black bg-gray-100 ${
@@ -837,13 +787,13 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
         </div>
 
         {/* Dynamic Last Sync Tag */}
-        <div className="absolute right-4 bottom-4 z-40 hidden rounded-full border border-gray-100 bg-white/95 px-3 py-1.5 text-[9px] font-black uppercase tracking-widest text-gray-700 shadow-sm backdrop-blur-md sm:flex sm:items-center sm:gap-2">
+        <div className="absolute right-20 bottom-4 z-40 hidden rounded-full border border-gray-100 bg-white/95 px-3 py-1.5 text-[9px] font-black uppercase tracking-widest text-gray-700 shadow-sm backdrop-blur-md sm:flex sm:items-center sm:gap-2">
           <Clock3 size={11} className="text-gray-400" />
           {lastMapSync ? `Synced ${formatMapTime(lastMapSync)}` : "Connecting…"}
         </div>
 
         {/* Map Style Picker */}
-        <div className="absolute right-4 bottom-4 z-40 bg-white/95 backdrop-blur-md rounded-xl shadow-xl border border-gray-100 p-2 flex flex-col gap-1">
+        {MAP_PROVIDER === "mapbox" && <div className="absolute right-4 bottom-4 z-40 bg-white/95 backdrop-blur-md rounded-xl shadow-xl border border-gray-100 p-2 flex flex-col gap-1">
           {[
             { id: "mapbox://styles/mapbox/dark-v11", label: "Dark Mode", icon: Lock },
             { id: "mapbox://styles/mapbox/light-v11", label: "Light Mode", icon: Compass },
@@ -863,13 +813,13 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
               <style.icon size={16} />
             </button>
           ))}
-        </div>
+        </div>}
 
         {/* SOS Alert Banner */}
         {hasSos && (
           <div
             className="absolute top-20 left-4 right-4 z-40 transition-opacity pointer-events-auto"
-            style={{ opacity: sosBlink ? 1 : 0.7 }}
+
           >
             <div className="bg-red-600 rounded-xl px-4 py-3 flex items-center justify-between gap-4 shadow-xl">
               <div className="flex items-center gap-2">
@@ -894,7 +844,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
           </div>
         )}
 
-        <Map
+        <MapView
           initialViewState={{
             longitude: 74.7973, // Srinagar
             latitude: 34.0837,
@@ -903,6 +853,9 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
             bearing: -17.6,
           }}
           {...getMapProps()}
+          {...(MAP_PROVIDER === "mapbox" ? {
+            mapStyle: mapStyle.replace("mapbox://styles/", "https://api.mapbox.com/styles/v1/") + "?access_token=" + MAPBOX_TOKEN,
+          } : {})}
           onLoad={handleMapLoad}
         >
           {mapLoaded && (
@@ -937,7 +890,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
                   id="search-heatmap"
                   type="heatmap"
                   paint={{
-                    "heatmap-weight": ["interpolate", ["linear"], ["get", "weight"], 0, 0, 1, 1],
+                    "heatmap-weight": ["interpolate", ["linear"], ["get", "weight"], 0, 0, 1, 1, 20, 5],
                     "heatmap-intensity": [
                       "interpolate", ["linear"], ["zoom"],
                       0, 1,
@@ -994,7 +947,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
                   paint={{
                     "line-color": "#ef4444",
                     "line-width": 3,
-                    "line-opacity": sosBlink ? 0.9 : 0.4,
+                    "line-opacity": 0.9,
                     "line-dasharray": [3, 2],
                   }}
                 />
@@ -1006,13 +959,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
                 if (!location) return null;
 
                 const [origLng, origLat] = location.coordinates;
-                const hasOverlap = drivers.some(
-                  (d, idx) =>
-                    idx !== index &&
-                    d.location &&
-                    d.location.coordinates[0] === origLng &&
-                    d.location.coordinates[1] === origLat
-                );
+                const hasOverlap = (overlaps.get(location.coordinates.join(",")) ?? 0) > 1;
                 const offsetAngle = (index * 2 * Math.PI) / (drivers.length || 1);
                 const jitter = 0.00015;
                 const lng = origLng + (hasOverlap ? Math.cos(offsetAngle) * jitter : 0);
@@ -1088,7 +1035,7 @@ export default function AdminLiveMap({ isFullScreen = false }: { isFullScreen?: 
               })}
             </>
           )}
-        </Map>
+        </MapView>
 
         {/* Surge Zone Custom Drawer UI */}
         {activeFeature && (

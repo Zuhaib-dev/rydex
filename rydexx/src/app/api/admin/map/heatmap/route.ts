@@ -1,34 +1,23 @@
-import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import dbConnect from "@/lib/db";
 import SearchLog from "@/models/searchLog.model";
 
-export async function GET(request: NextRequest) {
-  try {
-    const session = await auth();
-    
-    if (!session || session.user?.role !== "admin") {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    await dbConnect();
-
-    // Fetch searches from the last 24 hours to populate the heatmap
-    const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
-    const searchLogs = await SearchLog.find({
-      createdAt: { $gte: oneDayAgo }
-    }).select("location").lean();
-
-    return NextResponse.json({
-      success: true,
-      data: searchLogs
-    });
-
-  } catch (error: any) {
-    console.error("Heatmap data fetch error:", error);
-    return NextResponse.json(
-      { error: "Failed to fetch heatmap data" },
-      { status: 500 }
-    );
-  }
+export async function GET() {
+  if ((await auth())?.user?.role !== "admin") return Response.json({}, { status: 401 });
+  await dbConnect();
+  // Return weighted cells instead of every rider's exact search location.
+  const data = await SearchLog.aggregate([
+    { $match: { createdAt: { $gte: new Date(Date.now() - 86400000) } } },
+    { $group: {
+      _id: {
+        lng: { $round: [{ $arrayElemAt: ["$location.coordinates", 0] }, 3] },
+        lat: { $round: [{ $arrayElemAt: ["$location.coordinates", 1] }, 3] },
+      },
+      weight: { $sum: 1 },
+    } },
+    { $sort: { weight: -1, "_id.lng": 1, "_id.lat": 1 } },
+    { $limit: 3000 },
+    { $project: { _id: 0, weight: 1, location: { coordinates: ["$_id.lng", "$_id.lat"] } } },
+  ]);
+  return Response.json({ success: true, data }, { headers: { "Cache-Control": "private, no-store" } });
 }

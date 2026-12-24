@@ -133,6 +133,7 @@ export function useAdminRealtimeRefresh(
   scope: AdminDashboardScope,
   onRefresh: () => void | Promise<void>,
   enabled = true,
+  ignoreLocation = false,
 ) {
   const { subscribe } = useAdminRealtime();
   const onRefreshRef = useRef(onRefresh);
@@ -149,6 +150,7 @@ export function useAdminRealtimeRefresh(
     }, 280);
 
     const unsubscribe = subscribe((payload) => {
+      if (ignoreLocation && payload.scope === "map" && payload.reason === "location") return;
       if (payload.scope === "all" || payload.scope === scope) {
         debounced();
       }
@@ -158,5 +160,5 @@ export function useAdminRealtimeRefresh(
       debounced.cancel();
       unsubscribe();
     };
-  }, [scope, enabled, subscribe]);
+  }, [scope, enabled, subscribe, ignoreLocation]);
 }
