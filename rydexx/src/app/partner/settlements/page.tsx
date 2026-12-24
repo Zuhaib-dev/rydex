@@ -1,6 +1,7 @@
 "use client";
 
-import {useState} from "react";
+import { useSearchParams } from "next/navigation";
+import {Suspense, useState} from "react";
 import useSWR from "swr";
 import {useSession} from "next-auth/react";
 import {money,type TripEntry,type summarizeTrips} from "@/lib/settlement";
@@ -10,8 +11,12 @@ import {PageHead,Panel} from "@/components/partner/shared";
 type Statement={rows:TripEntry[];totals:ReturnType<typeof summarizeTrips>;closed:boolean;
   request?:{status:string;reference?:string;reason?:string;net:number}};
 export default function Settlements(){
+  return <Suspense fallback={<p>Loading statement…</p>}><StatementPage /></Suspense>;
+}
+function StatementPage(){
+  const requested = useSearchParams().get("day");
   const today=new Date(Date.now()+19800000).toISOString().slice(0,10);
-  const [day,setDay]=useState(today);
+  const [day,setDay]=useState(requested && /^\d{4}-\d{2}-\d{2}$/.test(requested) && requested <= today ? requested : today);
   const [busy,setBusy]=useState(false);
   const [notice,setNotice]=useState("");
   const id=useSession().data?.user.id;

@@ -24,7 +24,7 @@ const LINKS = [
   { href: "/partner/pending-requests", label: "Pending Requests", code: "01", icon: Inbox },
   { href: "/partner/bookings", label: "My Bookings", code: "02", icon: CalendarRange },
   { href: "/partner/vehicle", label: "My Vehicle", code: "03", icon: Truck },
-  { href: "/partner/analytics", label: "Analytics Hub", code: "04", icon: LineChart },
+  { href: "/partner/analytics", label: "Earnings", code: "04", icon: LineChart },
   { href: "/partner/settlements", label: "Settlements", code: "05", icon: Wallet },
   { href: "/partner/demand", label: "Live Demand Map", code: "06", icon: MapIcon },
 ];

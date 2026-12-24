@@ -13,7 +13,7 @@ import ShiftSummary, {useDriverShift} from "@/components/partner/ShiftSummary";
 const ShiftMap = dynamic(() => import("@/components/partner/ShiftMap"), {ssr:false});
 const links = [
   ["Requests","pending-requests",Inbox], ["History","bookings",History],
-  ["Analytics","analytics",ChartColumn], ["Demand","demand",MapPinned],
+  ["Earnings","analytics",ChartColumn], ["Demand","demand",MapPinned],
   ["Vehicles","vehicle",Car], ["Passes","validator",ScanLine],
 ] as const;
 
