@@ -229,10 +229,22 @@ export default function RidePage() {
     setTimeout(() => setToastMessage(""), 3000);
   };
 
-  const handleShareTrip = () => {
-    const shareLink = window.location.origin + "/share/" + id;
-    navigator.clipboard.writeText(shareLink);
-    showToast("Share Link Copied!");
+  const handleShareTrip = async (revoke = false) => {
+    try {
+      const res = await fetch(`/api/booking/${id}/share`, { method: revoke ? "DELETE" : "POST" });
+      if (!res.ok) throw new Error();
+      if (revoke) return showToast("Sharing stopped");
+      const { token } = await res.json();
+      const url = window.location.origin + "/share/live#" + token;
+      try {
+        await navigator.clipboard.writeText(url);
+        showToast("New link copied. Previous link disabled.");
+      } catch {
+        window.prompt("Copy your private trip link", url);
+      }
+    } catch {
+      showToast(revoke ? "Could not stop sharing. Try again." : "Could not create link. Try again.");
+    }
   };
 
   const handleTriggerSos = async () => {
@@ -1343,7 +1355,7 @@ function PanelContent({
   chatOpen: boolean; unreadCount: number; setUnreadCount: React.Dispatch<React.SetStateAction<number>>;
   setRealtimeToast: (t: RealtimeToast & {id:number}) => void; onChatToggle: () => void;
   onCancel: () => void; onRetryPayment: () => void;
-  onShareTrip: () => void; onTriggerSos: () => void;
+  onShareTrip: (revoke?: boolean) => void; onTriggerSos: () => void;
 }) {
   return (
     <motion.div
@@ -1630,7 +1642,7 @@ function PanelContent({
           <div className="flex flex-col gap-2.5">
             {/* Share link button */}
             <button
-              onClick={onShareTrip}
+              onClick={() => onShareTrip()}
               className="w-full flex items-center justify-between bg-zinc-50 hover:bg-zinc-100 active:scale-[0.99] border border-zinc-100 px-4 py-3 rounded-xl transition-all"
             >
               <div className="flex items-center gap-2.5">
@@ -1639,12 +1651,13 @@ function PanelContent({
                 </div>
                 <div className="text-left">
                   <p className="text-xs font-bold text-zinc-800">Share Live Location</p>
-                  <p className="text-[10px] text-zinc-400">Let others track your trip in real-time</p>
+                  <p className="text-[10px] text-zinc-400">Replaces previous link · Up to 8 hours</p>
                 </div>
               </div>
               <span className="text-[10px] bg-zinc-200/60 text-zinc-600 font-bold px-2 py-0.5 rounded-md">Copy Link</span>
             </button>
 
+            <button className="min-h-11 text-xs font-bold underline" onClick={() => onShareTrip(true)}>Stop sharing this ride</button>
             {/* SOS Panic Trigger */}
             {booking.sosTriggered ? (
               <div className="bg-red-50 border border-red-200/60 p-4 rounded-xl flex flex-col gap-3">

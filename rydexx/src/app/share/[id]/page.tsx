@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useEffect, useRef, useState, useCallback } from "react";
+import Link from "next/link";
+import React, { useEffect, useState } from "react";
 import type { ComponentType } from "react";
 import dynamic from "next/dynamic";
 import { useParams } from "next/navigation";
@@ -14,19 +15,18 @@ import {
   CheckCircle2,
   User2,
   Star,
-  IndianRupee,
 } from "lucide-react";
 import type { ShareTripMapProps } from "@/components/ShareTripMap";
 
 /* ── Types ─────────────────────────────────────────────────────────────── */
 interface ShareBooking {
-  _id: string;
+
   pickupAddress: string;
   dropAddress: string;
   pickupLocation: { coordinates: [number, number] };
   dropLocation: { coordinates: [number, number] };
   status: string;
-  fare: number;
+
   vehicleType: string;
   sosTriggered: boolean;
   sosTriggeredAt?: string;
@@ -86,29 +86,56 @@ export default function ShareTripPage() {
   const [booking, setBooking] = useState<ShareBooking | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  const fetchShare = useCallback(async () => {
-    try {
-      const res = await fetch(`/api/booking/${id}/share`);
-      if (!res.ok) throw new Error("Trip not found");
-      const data = await res.json();
-      setBooking(data.booking);
-      setError(null);
-    } catch (e: any) {
-      setError(e.message || "Something went wrong");
-    } finally {
-      setLoading(false);
-    }
-  }, [id]);
-
   useEffect(() => {
-    fetchShare();
-    pollRef.current = setInterval(fetchShare, 5000);
+    let timer: ReturnType<typeof setTimeout>;
+    let controller: AbortController;
+    async function refresh() {
+      clearTimeout(timer);
+      controller?.abort();
+      controller = new AbortController();
+      const current = controller;
+      const { signal } = current;
+      const timeout = setTimeout(() => current.abort(), 8000);
+      let retry = true;
+      try {
+        const token = window.location.hash.slice(1);
+        if (id !== "live" || !/^[a-f0-9]{64}$/.test(token)) {
+          retry = false;
+          throw new Error();
+        }
+        const res = await fetch("/api/booking/live/share", {
+          headers: { "x-trip-share": token }, cache: "no-store", signal,
+        });
+        if (res.status === 410) retry = false;
+        if (!res.ok) throw new Error();
+        const data = await res.json();
+        if (!signal.aborted) {
+          setBooking(data.booking);
+          setError(null);
+        }
+      } catch {
+        if (signal === controller.signal && !disposed) {
+          setBooking(null);
+          setError(retry ? "Connection lost. Retrying…" : "Link expired or revoked. Ask the rider for a new link.");
+        }
+      } finally {
+        clearTimeout(timeout);
+        if (signal === controller.signal && !disposed) {
+          setLoading(false);
+          if (retry) timer = setTimeout(refresh, 5000);
+        }
+      }
+    }
+    let disposed = false;
+    void refresh();
+    window.addEventListener("hashchange", refresh);
     return () => {
-      if (pollRef.current) clearInterval(pollRef.current);
+      disposed = true;
+      controller?.abort();
+      clearTimeout(timer);
+      window.removeEventListener("hashchange", refresh);
     };
-  }, [fetchShare]);
+  }, [id]);
 
   /* ── Loading ── */
   if (loading) {
@@ -130,15 +157,15 @@ export default function ShareTripPage() {
           <AlertTriangle size={32} className="text-red-400" />
         </div>
         <div className="text-center">
-          <h1 className="text-white font-bold text-xl mb-2">Trip Not Found</h1>
+          <h1 className="text-white font-bold text-xl mb-2">Trip unavailable</h1>
           <p className="text-zinc-500 text-sm">{error || "This share link may have expired."}</p>
         </div>
-        <a
+        <Link
           href="/"
           className="mt-2 bg-white text-zinc-900 px-6 py-3 rounded-xl font-semibold text-sm hover:bg-zinc-100 transition-colors"
         >
           Go to Rydex
-        </a>
+        </Link>
       </div>
     );
   }
@@ -175,7 +202,7 @@ export default function ShareTripPage() {
               <div>
                 <p className="text-white text-sm font-black">🚨 SOS EMERGENCY ACTIVE</p>
                 <p className="text-red-200 text-[11px]">
-                  The passenger has triggered a panic alert. Help is on the way.
+                  SOS recorded by Rydex. Emergency services are not contacted automatically.
                 </p>
               </div>
             </div>
@@ -205,12 +232,7 @@ export default function ShareTripPage() {
             </div>
           </div>
         </div>
-        <div className="text-right">
-          <p className="text-zinc-600 text-[10px] uppercase tracking-wider">Fare</p>
-          <p className="text-white text-sm font-black flex items-center gap-0.5">
-            <IndianRupee size={12} /> {booking.fare}
-          </p>
-        </div>
+
       </div>
 
       {/* ── Map ── */}
@@ -234,7 +256,7 @@ export default function ShareTripPage() {
           >
             <div className="flex items-center gap-2 bg-zinc-950/90 backdrop-blur-sm px-4 py-2 rounded-full shadow-lg border border-zinc-800">
               <span className={`w-2 h-2 rounded-full ${statusInfo.dot} animate-pulse`} />
-              <span className="text-white text-xs font-semibold">{statusInfo.label}</span>
+              <span className="text-white text-xs font-semibold">{driverPos ? statusInfo.label : "GPS unavailable"}</span>
             </div>
           </motion.div>
         )}

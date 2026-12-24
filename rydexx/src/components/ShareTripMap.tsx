@@ -50,7 +50,8 @@ export default function ShareTripMap({
 }: ShareTripMapProps) {
   const [routePD, setRoutePD] = useState<GeoJSON.Feature | null>(null);
   const [routeDD, setRouteDD] = useState<GeoJSON.Feature | null>(null);
-  const smoothDriver = useSmoothCoords(driverLocation, 1000);
+  const interpolated = useSmoothCoords(driverLocation, 1000);
+  const smoothDriver = driverLocation && interpolated;
   const isOngoing = status === "started" || status === "ongoing";
 
   useEffect(() => {
@@ -98,7 +99,7 @@ export default function ShareTripMap({
           </Source>
         )}
 
-        {isOngoing && routeDD && (
+        {isOngoing && driverLocation && routeDD && (
           <Source type="geojson" data={routeDD}>
             <Layer
               id="share-route-dd"

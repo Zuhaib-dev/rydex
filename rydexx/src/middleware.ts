@@ -76,6 +76,7 @@ export async function middleware(req: NextRequest) {
 
   // 2. Allow public routes and public API routes
   if (
+    (req.method === "GET" && pathname === "/api/booking/live/share") ||
     PUBLIC_ROUTES.includes(pathname) ||
     PUBLIC_PREFIXES.some((prefix) => pathname.startsWith(prefix)) ||
     PUBLIC_API_PREFIXES.some((prefix) => pathname.startsWith(prefix))
